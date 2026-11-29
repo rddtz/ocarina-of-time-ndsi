@@ -7,3 +7,4 @@ baseroms/*
 *.nds
 build/
 .DS_Store
+.superpowers/
