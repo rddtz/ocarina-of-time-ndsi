@@ -22,6 +22,7 @@ void rsp_init(RspState *st, const GeBackend *be, RspResolve resolve) {
     for (int i = 0; i < 16; i++) st->proj[i] = st->model[0][i] = (i % 5 == 0) ? 65536 : 0;
     st->model_dirty = 1;
     st->cull_sent = -1;
+    st->tex_dirty = 1;
 }
 
 static void *resolve(RspState *st, uint32_t w1) {
@@ -209,6 +210,68 @@ static void movemem(RspState *st, uint32_t w0, uint32_t w1) {
     }
 }
 
+static void color8(uint32_t w1, uint8_t c[4]) {
+    c[0] = (uint8_t)(w1 >> 24), c[1] = (uint8_t)(w1 >> 16), c[2] = (uint8_t)(w1 >> 8), c[3] = (uint8_t)w1;
+}
+
+/* RDP and texture-related commands. Returns 0 if op is not one of them. */
+static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
+    switch (op) {
+        case G_TEXTURE:
+            st->tex_sc = (uint16_t)(w1 >> 16);
+            st->tex_tc = (uint16_t)w1;
+            st->tex_tile = (uint8_t)((w0 >> 8) & 7);
+            st->tex_on = (w0 & 0xFF) != 0;
+            break;
+        case G_SETOTHERMODE_H: {
+            uint32_t len = (w0 & 0xFF) + 1, shift = 32 - ((w0 >> 8) & 0xFF) - len;
+            uint32_t mask = (len >= 32 ? 0xFFFFFFFFu : ((1u << len) - 1)) << shift;
+            st->other_h = (st->other_h & ~mask) | (w1 & mask);
+            return 1;
+        }
+        case G_SETTIMG:
+            rdp_set_timg(&st->rdp, w0, resolve(st, w1));
+            return 1; /* no texture change until a load */
+        case G_SETTILE:
+            rdp_set_tile(&st->rdp, w0, w1);
+            break;
+        case G_SETTILESIZE:
+            rdp_set_tile_size(&st->rdp, w0, w1);
+            break;
+        case G_LOADBLOCK:
+            rdp_load_block(&st->rdp, w0, w1);
+            break;
+        case G_LOADTILE:
+            rdp_load_tile(&st->rdp, w0, w1);
+            break;
+        case G_LOADTLUT:
+            rdp_load_tlut(&st->rdp, w0, w1);
+            break;
+        case G_SETPRIMCOLOR:
+            color8(w1, st->prim);
+            st->prim_lod = (uint8_t)w0;
+            return 1;
+        case G_SETENVCOLOR:
+            color8(w1, st->env);
+            return 1;
+        case G_SETFILLCOLOR: {
+            uint32_t c = w1 & 0xFFFF;
+            st->fill[0] = (uint8_t)(((c >> 11) << 3) | ((c >> 11) >> 2));
+            st->fill[1] = (uint8_t)((((c >> 6) & 31) << 3) | (((c >> 6) & 31) >> 2));
+            st->fill[2] = (uint8_t)((((c >> 1) & 31) << 3) | (((c >> 1) & 31) >> 2));
+            st->fill[3] = (c & 1) ? 255 : 0;
+            return 1;
+        }
+        case G_SETCOMBINE:
+            st->combine = ((uint64_t)(w0 & 0xFFFFFF) << 32) | w1;
+            return 1;
+        default:
+            return 0;
+    }
+    st->tex_dirty = 1;
+    return 1;
+}
+
 /* Opcodes that are valid but need no work at this stage. */
 static int ignored(uint8_t op) {
     switch (op) {
@@ -219,8 +282,6 @@ static int ignored(uint8_t op) {
         case G_RDPHALF_1:
         case G_RDPHALF_2:
         case G_SETOTHERMODE_L:
-        case G_SETOTHERMODE_H:
-        case G_TEXTURE:
             return 1;
         default:
             return op >= 0xE4; /* RDP commands (M1b) */
@@ -279,7 +340,7 @@ int rsp_run(RspState *st, const Gfx *dl) {
                 pc = stack[--depth];
                 break;
             default:
-                if (!ignored(op)) unknown(st, op);
+                if (!rdp_cmd(st, op, w0, w1) && !ignored(op)) unknown(st, op);
                 break;
         }
     }

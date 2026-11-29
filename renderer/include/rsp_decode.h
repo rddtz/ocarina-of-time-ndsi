@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "n64_gbi.h"
 #include "ge_backend.h"
+#include "rdp_tex.h"
 
 #define RSP_VTX_MAX 64
 #define RSP_DL_DEPTH 10
@@ -53,6 +54,13 @@ typedef struct {
     RspLights lights;
     int32_t light_coeff[RSP_LIGHTS_MAX][3]; /* Q12 light dirs in model space */
     int lights_dirty;
+    RdpTex rdp;
+    uint8_t tex_on, tex_tile;
+    uint16_t tex_sc, tex_tc;     /* G_TEXTURE scale, 0.16 */
+    uint32_t other_h;            /* G_SETOTHERMODE_H word */
+    uint8_t prim[4], env[4], fill[4], prim_lod;
+    uint64_t combine;            /* G_SETCOMBINE: (w0 & 0xFFFFFF) << 32 | w1 */
+    int tex_dirty;
     RspCounters cnt;
 } RspState;
 
