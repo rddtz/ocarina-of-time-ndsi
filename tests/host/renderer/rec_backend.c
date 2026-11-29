@@ -43,6 +43,11 @@ static void bind(void *c, const GeTex *t) {
     r->bound = t;
     r->binds++;
 }
+static void rect(void *c, const GeRect *g) {
+    Rec *r = c;
+    r->last_rect = *g;
+    r->rects++;
+}
 static void nop(void *c) { (void)c; }
 
 void rec_init(Rec *r, GeBackend *be) {
@@ -58,4 +63,5 @@ void rec_init(Rec *r, GeBackend *be) {
     be->triangle = tri;
     be->tex_upload = upload;
     be->bind_texture = bind;
+    be->rect = rect;
 }

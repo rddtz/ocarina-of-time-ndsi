@@ -15,6 +15,8 @@ typedef struct {
     int uploads, binds;
     uint32_t last_upload_off, last_upload_bytes;
     const GeTex *bound;
+    GeRect last_rect;
+    int rects;
 } Rec;
 
 void rec_init(Rec *r, GeBackend *be);

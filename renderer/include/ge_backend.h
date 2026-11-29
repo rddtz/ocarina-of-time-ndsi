@@ -20,6 +20,13 @@ typedef struct {
     uint8_t repeat_s, repeat_t, mirror_s, mirror_t;
 } GeTex;
 
+/* Screen-space rectangle, drawn over the 3D with the current texture binding. */
+typedef struct {
+    int16_t x0, y0, x1, y1; /* DS pixels, x1/y1 exclusive */
+    int16_t s[4], t[4];     /* t16 at corners ul, ur, ll, lr */
+    uint8_t r, g, b, a;
+} GeRect;
+
 typedef struct GeBackend {
     void *ctx;
     void (*begin_frame)(void *ctx);
@@ -32,6 +39,7 @@ typedef struct GeBackend {
     /* data stays valid until the next frame; the copy may wait for VBlank */
     void (*tex_upload)(void *ctx, uint32_t vram_off, const void *data, uint32_t bytes);
     void (*bind_texture)(void *ctx, const GeTex *t); /* NULL = untextured */
+    void (*rect)(void *ctx, const GeRect *r);
 } GeBackend;
 
 #endif

@@ -110,19 +110,24 @@ static int two_cycle(const RspState *st) {
     return (st->other_h & (3u << G_MDSFT_CYCLETYPE)) == G_CYC_2CYCLE;
 }
 
-static void flush_tex(RspState *st) {
-    if (!st->tex_dirty) return;
-    st->tex_dirty = 0;
+
+static void bind_tile(RspState *st, int tile, int want) {
     const GeTex *t = 0;
-    if (st->tex_on && cc_uses_texture(st->combine, two_cycle(st))) {
+    if (want) {
         TexDesc d;
-        if (!rdp_tex_desc(&st->rdp, st->tex_tile, &d)) t = tex_cache_get(st->tcache, &d);
+        if (!rdp_tex_desc(&st->rdp, tile, &d)) t = tex_cache_get(st->tcache, &d);
     }
     if (!st->tex_bound_valid || t != st->tex_bound) {
         st->be->bind_texture(st->be->ctx, t);
         st->tex_bound = t;
         st->tex_bound_valid = 1;
     }
+}
+
+static void flush_tex(RspState *st) {
+    if (!st->tex_dirty) return;
+    st->tex_dirty = 0;
+    bind_tile(st, st->tex_tile, st->tex_on && cc_uses_texture(st->combine, two_cycle(st)));
 }
 
 /* N64 s10.5 texture coordinate -> DS t16 (12.4 texels) for one axis of the render tile. */
@@ -175,6 +180,66 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     flush_poly(st, alpha31);
     st->cnt.tris++;
     st->be->triangle(st->be->ctx, &v[0], &v[1], &v[2]);
+}
+
+static uint32_t cycle_type(const RspState *st) {
+    return st->other_h & (3u << G_MDSFT_CYCLETYPE);
+}
+
+/* 10.2 N64 screen (320x240) -> DS pixels */
+static int16_t rect_x(uint32_t v) { return (int16_t)(v * 256 / (320 * 4)); }
+static int16_t rect_y(uint32_t v) { return (int16_t)(v * 192 / (240 * 4)); }
+
+/* s10.5 rectangle coordinate -> t16 of the tile (offset, as tex_coord) */
+static int16_t rect_coord(int32_t v, uint16_t ul) {
+    v = (v - ((int32_t)ul << 3)) >> 1;
+    return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
+}
+
+/* tile < 0: FILLRECT. halves: RDPHALF_1 and RDPHALF_2 words of a TEXRECT. */
+static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip, uint32_t h1, uint32_t h2) {
+    if (!st->tcache || !st->be->rect) return;
+    uint32_t lrx = (w0 >> 12) & 0xFFF, lry = w0 & 0xFFF, ulx = (w1 >> 12) & 0xFFF, uly = w1 & 0xFFF;
+    uint32_t cyc = cycle_type(st);
+    if (cyc == G_CYC_COPY || cyc == G_CYC_FILL) lrx += 4, lry += 4; /* inclusive lower-right */
+    if (lrx <= ulx || lry <= uly) return;
+
+    GeRect r;
+    memset(&r, 0, sizeof(r));
+    r.x0 = rect_x(ulx), r.y0 = rect_y(uly), r.x1 = rect_x(lrx), r.y1 = rect_y(lry);
+    uint8_t c[4] = {255, 255, 255, 255};
+    int textured = 0;
+    if (cyc == G_CYC_FILL) {
+        for (int i = 0; i < 4; i++) c[i] = st->fill[i];
+    } else if (cyc == G_CYC_COPY) {
+        textured = tile >= 0; /* copy = TEXEL0 only */
+    } else {
+        CcInputs in;
+        for (int i = 0; i < 4; i++) in.shade[i] = st->fill[i], in.prim[i] = st->prim[i], in.env[i] = st->env[i];
+        in.prim_lod = st->prim_lod;
+        int two = cyc == G_CYC_2CYCLE;
+        cc_eval(st->combine, two, &in, c);
+        textured = tile >= 0 && cc_uses_texture(st->combine, two);
+        if (!(c[3] >> 3)) return;
+    }
+    r.r = c[0], r.g = c[1], r.b = c[2], r.a = c[3];
+
+    if (textured) {
+        const RdpTile *td = &st->rdp.tile[tile & 7];
+        int32_t s0 = (int16_t)(h1 >> 16), t0 = (int16_t)h1;
+        int32_t dsdx = (int16_t)(h2 >> 16), dtdy = (int16_t)h2;
+        if (cyc == G_CYC_COPY) dsdx >>= 2;
+        int32_t w = (int32_t)(lrx - ulx), h = (int32_t)(lry - uly);
+        int32_t ds_x = (dsdx * (flip ? h : w)) >> 7, dt_y = (dtdy * (flip ? w : h)) >> 7;
+        /* corners ul, ur, ll, lr: without flip s follows x and t follows y */
+        int32_t s[4] = {s0, s0, s0, s0}, t[4] = {t0, t0, t0, t0};
+        if (!flip) s[1] += ds_x, s[3] += ds_x, t[2] += dt_y, t[3] += dt_y;
+        else s[2] += ds_x, s[3] += ds_x, t[1] += dt_y, t[3] += dt_y;
+        for (int i = 0; i < 4; i++) r.s[i] = rect_coord(s[i], td->uls), r.t[i] = rect_coord(t[i], td->ult);
+    }
+    bind_tile(st, tile, textured);
+    st->tex_dirty = 1; /* triangles bind their own tile again */
+    st->be->rect(st->be->ctx, &r);
 }
 
 static void tri_word(RspState *st, uint32_t w) {
@@ -402,6 +467,16 @@ int rsp_run(RspState *st, const Gfx *dl) {
                     stack[depth++] = pc;
                 }
                 pc = target;
+                break;
+            }
+            case G_FILLRECT:
+                draw_rect(st, w0, w1, -1, 0, 0, 0);
+                break;
+            case G_TEXRECT:
+            case G_TEXRECTFLIP: {
+                uint32_t h1 = pc[0].words.w1, h2 = pc[1].words.w1;
+                pc += 2; /* RDPHALF_1, RDPHALF_2 */
+                draw_rect(st, w0, w1, (int)((w1 >> 24) & 7), op == G_TEXRECTFLIP, h1, h2);
                 break;
             }
             case G_ENDDL:
