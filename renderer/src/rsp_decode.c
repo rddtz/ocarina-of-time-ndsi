@@ -19,7 +19,7 @@ void rsp_init(RspState *st, const GeBackend *be, RspResolve resolve) {
     memset(st, 0, sizeof(*st));
     st->be = be;
     st->resolve = resolve;
-    for (int i = 0; i < 16; i++) st->proj[i] = st->model[0][i] = (i % 5 == 0) ? 4096 : 0;
+    for (int i = 0; i < 16; i++) st->proj[i] = st->model[0][i] = (i % 5 == 0) ? 65536 : 0;
     st->model_dirty = 1;
     st->cull_sent = -1;
 }
@@ -84,8 +84,7 @@ static int cull_mode(uint32_t gm) {
 static void flush_state(RspState *st) {
     if (st->model_dirty) {
         int32_t m[16];
-        memcpy(m, st->model[st->model_top], sizeof(m));
-        mtx_scale_model(m);
+        mtx_ge_model(st->model[st->model_top], m);
         st->be->load_modelview(st->be->ctx, m);
         st->model_dirty = 0;
     }
@@ -135,7 +134,7 @@ static void matrix(RspState *st, uint32_t w0, uint32_t w1) {
     const uint32_t *words = resolve(st, w1);
     if (!words) return;
     int32_t m[16];
-    mtx_n64_to_ds(words, m);
+    mtx_n64_read(words, m);
     int32_t *dst;
     if (p & G_MTX_PROJECTION) {
         dst = st->proj;
@@ -155,7 +154,11 @@ static void matrix(RspState *st, uint32_t w0, uint32_t w1) {
     } else {
         mtx_mul(m, dst, dst); /* N64: new = M * current */
     }
-    if (p & G_MTX_PROJECTION) st->be->load_projection(st->be->ctx, st->proj);
+    if (p & G_MTX_PROJECTION) {
+        int32_t g[16];
+        mtx_ge_proj(st->proj, g);
+        st->be->load_projection(st->be->ctx, g);
+    }
 }
 
 static void pop_matrix(RspState *st, uint32_t w1) {
@@ -229,7 +232,8 @@ int rsp_run(RspState *st, const Gfx *dl) {
     int depth = 0;
     const Gfx *pc = dl;
 
-    for (;;) {
+    for (uint32_t budget = RSP_MAX_COMMANDS;; budget--) {
+        if (budget == 0) return RSP_ERR_LOOP;
         uint32_t w0 = pc->words.w0, w1 = pc->words.w1;
         uint8_t op = OPCODE(w0);
         pc++;

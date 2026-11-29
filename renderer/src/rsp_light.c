@@ -22,6 +22,16 @@ void light_prepare(const RspLights *l, const int32_t mv[16], int32_t coeff[RSP_L
         for (int j = 0; j < 3; j++) {
             c[j] = (int64_t)d[0] * mv[j * 4 + 0] + (int64_t)d[1] * mv[j * 4 + 1] + (int64_t)d[2] * mv[j * 4 + 2];
         }
+        /* Bring |c| under 2^30 so the squared length fits in int64. */
+        int64_t big = 0;
+        for (int j = 0; j < 3; j++) {
+            int64_t a = c[j] < 0 ? -c[j] : c[j];
+            if (a > big) big = a;
+        }
+        while (big >= ((int64_t)1 << 30)) {
+            for (int j = 0; j < 3; j++) c[j] >>= 1;
+            big >>= 1;
+        }
         uint32_t len = isqrt64((uint64_t)(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]));
         for (int j = 0; j < 3; j++) coeff[i][j] = len ? (int32_t)(c[j] * 4096 / (int64_t)len) : 0;
     }

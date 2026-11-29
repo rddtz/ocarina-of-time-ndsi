@@ -34,19 +34,19 @@ static void setup(void) {
 #define M(i) (0x08000000 + (i) * 64)
 #define TRI gsSPVertex(0x06000000, 3, 0), gsSP1Triangle(0, 1, 2, 0)
 
-static void expect_model(const int32_t unscaled[16]) {
-    int32_t s[16];
-    memcpy(s, unscaled, sizeof(s));
-    mtx_scale_model(s);
-    assert(memcmp(rec.model, s, sizeof(s)) == 0);
+static void expect_model(const int32_t m[16]) {
+    int32_t g[16];
+    mtx_ge_model(m, g);
+    assert(memcmp(rec.model, g, sizeof(g)) == 0);
 }
 
 static void test_mtx_load_proj(void) {
     Gfx dl[] = {gsSPMatrix(M(2), G_MTX_PROJECTION | G_MTX_LOAD | G_MTX_NOPUSH), TRI, gsSPEndDisplayList()};
-    int32_t p[16];
+    int32_t m[16], p[16];
     setup();
     assert(rsp_run(&st, dl) == RSP_OK);
-    mtx_n64_to_ds(sMtx[2], p);
+    mtx_n64_read(sMtx[2], m);
+    mtx_ge_proj(m, p);
     assert(rec.proj_loads >= 1);
     assert(memcmp(rec.proj, p, sizeof(p)) == 0);
 }
@@ -57,8 +57,8 @@ static void test_mtx_push_mul_pop(void) {
                 gsSPPopMatrix(G_MTX_MODELVIEW), TRI, gsSPEndDisplayList()};
     int32_t a[16], b[16], ba[16];
     setup();
-    mtx_n64_to_ds(sMtx[0], a);
-    mtx_n64_to_ds(sMtx[1], b);
+    mtx_n64_read(sMtx[0], a);
+    mtx_n64_read(sMtx[1], b);
     mtx_mul(b, a, ba); /* N64: new = M * current */
     assert(rsp_run(&st, dl) == RSP_OK);
     assert(rec.model_loads == 3);
@@ -68,7 +68,7 @@ static void test_mtx_push_mul_pop(void) {
                  gsSPMatrix(M(1), G_MTX_MODELVIEW | G_MTX_MUL | G_MTX_PUSH), TRI, gsSPEndDisplayList()};
     assert(rsp_run(&st, dl2) == RSP_OK);
     expect_model(ba);
-    assert(ba[12] == 20 * 4096 && ba[0] == 8192); /* local translate, then parent scale */
+    assert(ba[12] == 20 * 65536 && ba[0] == 2 * 65536); /* local translate, then parent scale */
 }
 
 static void test_model_sent_once(void) {

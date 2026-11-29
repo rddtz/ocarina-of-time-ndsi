@@ -52,6 +52,13 @@ qualquer asset do jogo, com a mesma interface que o fork 3DS usa (`gfx_init`, `g
 - Demo roda no melonDS (modo DS) e mostra as cenas esperadas; DSi físico no lote final de hardware.
 - Comando não suportado: aviso uma vez, sem travar (como `SUPPORT_CHECK` do 3DS).
 
+## Dependências para o M3
+
+- O decoder espera matrizes no empacotamento de `guMtxF2L` (palavras de 32 bits). O `Matrix_MtxFToMtx` original
+  (`src/code/sys_matrix.c`) grava meias-palavras u16, que em little-endian ficam trocadas aos pares. O fork 3DS
+  contorna com `#ifdef __3DS__` delegando a `guMtxF2L`; o build do DSi precisa da mesma guarda.
+- Ponteiros nativos do DSi (0x02xxxxxx) colidem com o segmento 2: a regra de `RspResolve` do DSi é do M3.
+
 ## Riscos
 
 - Overflow na conversão de matriz com escala 4096: testar com os extremos de s16.

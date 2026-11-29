@@ -96,6 +96,14 @@ static void test_unset_segment(void) {
     assert(st.cnt.bad_addr == 1);
 }
 
+static Gfx sLoop[] = {gsSPBranchList(0x07000000)};
+
+static void test_branch_loop(void) {
+    setup();
+    st.seg[7] = (uintptr_t)sLoop;
+    assert(rsp_run(&st, sLoop) == RSP_ERR_LOOP);
+}
+
 static void test_unknown_op(void) {
     Gfx dl[] = {{{0x55000000u, 0}}, {{0x55000000u, 0}}, gsDPPipeSync(), gsSPEndDisplayList()};
     setup();
@@ -114,6 +122,7 @@ int main(void) {
     test_tri_oob();
     test_unset_segment();
     test_unknown_op();
-    printf("decode: 9 passed\n");
+    test_branch_loop();
+    printf("decode: 10 passed\n");
     return 0;
 }

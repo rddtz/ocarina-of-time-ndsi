@@ -10,7 +10,9 @@
 #define RSP_MTX_DEPTH 10
 #define RSP_LIGHTS_MAX 7
 
-enum { RSP_OK = 0, RSP_ERR_DEPTH, RSP_ERR_ADDR };
+#define RSP_MAX_COMMANDS (1u << 20) /* per rsp_run; guards malformed lists */
+
+enum { RSP_OK = 0, RSP_ERR_DEPTH, RSP_ERR_LOOP };
 
 /* Maps a display-list address word to a pointer; NULL if unresolvable. */
 typedef void *(*RspResolve)(uint32_t w1, const uintptr_t seg[16]);
@@ -43,8 +45,8 @@ typedef struct {
     uintptr_t seg[16];
     RspVtx vtx[RSP_VTX_MAX];
     uint32_t geometry_mode;
-    int32_t proj[16];
-    int32_t model[RSP_MTX_DEPTH][16]; /* 20.12, unscaled */
+    int32_t proj[16];                 /* s15.16 */
+    int32_t model[RSP_MTX_DEPTH][16]; /* s15.16 */
     int model_top;
     int model_dirty;
     int cull_sent;

@@ -9,7 +9,7 @@
 static int32_t sIdent[16];
 
 static void ident(void) {
-    for (int i = 0; i < 16; i++) sIdent[i] = (i % 5 == 0) ? 4096 : 0;
+    for (int i = 0; i < 16; i++) sIdent[i] = (i % 5 == 0) ? 65536 : 0;
 }
 
 static RspLights one_light(void) {
@@ -61,7 +61,7 @@ static void test_rotation(void) {
     float a = 0.6f, m[4][4] = {{cosf(a), 0, -sinf(a), 0}, {0, 1, 0, 0}, {sinf(a), 0, cosf(a), 0}, {0, 0, 0, 1}};
     int32_t mv[16];
     for (int i = 0; i < 4; i++)
-        for (int j = 0; j < 4; j++) mv[i * 4 + j] = (int32_t)lroundf(m[i][j] * 4096.0f);
+        for (int j = 0; j < 4; j++) mv[i * 4 + j] = (int32_t)lroundf(m[i][j] * 65536.0f);
     int normals[4][3] = {{127, 0, 0}, {0, 0, 127}, {90, 0, 90}, {-50, 60, 90}};
     for (int k = 0; k < 4; k++) {
         uint8_t o[3];
@@ -112,11 +112,25 @@ static void test_decoder_lighting(void) {
     assert(rec.tri[1][0].r == 0 && rec.tri[1][0].b == 127);
 }
 
+/* Saturated model matrices must not wrap the light math. */
+static void test_huge_model(void) {
+    RspLights l = one_light();
+    int32_t mv[16] = {0};
+    mv[0] = mv[5] = mv[10] = INT32_MAX;
+    mv[15] = 65536;
+    uint8_t o[3];
+    lit(&l, mv, 0, 0, 127, o);
+    assert(o[0] == 255);
+    lit(&l, mv, 0, 0, -127, o);
+    assert(o[0] == 32);
+}
+
 int main(void) {
+    test_huge_model();
     test_basic();
     test_rotation();
     test_seven_saturate();
     test_decoder_lighting();
-    printf("light: 4 passed\n");
+    printf("light: 5 passed\n");
     return 0;
 }
