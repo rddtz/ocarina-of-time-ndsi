@@ -1,0 +1,9 @@
+refs/
+baseroms/*
+!baseroms/.gitkeep
+*.z64
+*.n64
+*.v64
+*.nds
+build/
+.DS_Store
