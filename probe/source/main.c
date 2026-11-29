@@ -77,14 +77,22 @@ static void init_3d(void) {
     glLoadIdentity();
 }
 
-static int log_line(int dsi, int mhz, const FrameStats *s, uint32_t load) {
+static int log_line(int dsi, int mhz, const FrameStats *s, const FrameStats *w, uint32_t load) {
     FILE *f = fopen(LOG_PATH, "a");
     if (!f) return 0;
-    fprintf(f, "dsi=%d clk=%d n=%lu min=%lu avg=%lu max=%lu over=%lu load=%lu\n", dsi, mhz,
-            (unsigned long)s->n, (unsigned long)s->min_us, (unsigned long)fs_avg_us(s),
-            (unsigned long)s->max_us, (unsigned long)s->over_budget, (unsigned long)load);
+    fprintf(f,
+            "dsi=%d clk=%d n=%lu min=%lu avg=%lu max=%lu over=%lu "
+            "wmin=%lu wavg=%lu wmax=%lu wover=%lu load=%lu\n",
+            dsi, mhz, (unsigned long)s->n, (unsigned long)s->min_us, (unsigned long)fs_avg_us(s),
+            (unsigned long)s->max_us, (unsigned long)s->over_budget, (unsigned long)w->min_us,
+            (unsigned long)fs_avg_us(w), (unsigned long)w->max_us, (unsigned long)w->over_budget,
+            (unsigned long)load);
     fclose(f);
     return 1;
+}
+
+static void print_ms(const char *label, uint32_t us) {
+    iprintf("%s %lu.%03lu ms\n", label, (unsigned long)(us / 1000), (unsigned long)(us % 1000));
 }
 
 int main(void) {
@@ -100,8 +108,11 @@ int main(void) {
     int sd = fatInitDefault();
     if (sd) mkdir(LOG_DIR, 0777);
 
-    FrameStats stats;
+    /* stats: vblank-to-vblank period (steps of ~16.7 ms).
+     * work: load + draw + GE submit only, the number to compare with 50 ms. */
+    FrameStats stats, work;
     fs_reset(&stats);
+    fs_reset(&work);
     uint32_t load = 0;
     int angle = 0;
     uint32_t prev = cpuGetTiming();
@@ -116,6 +127,7 @@ int main(void) {
         draw_cube(angle);
         angle += 64;
         glFlush(0);
+        fs_add(&work, fs_ticks_to_us(fs_ticks_delta(prev, cpuGetTiming()), BUS_CLOCK));
         swiWaitForVBlank();
 
         uint32_t now = cpuGetTiming();
@@ -123,24 +135,29 @@ int main(void) {
         prev = now;
 
         if (stats.n == WINDOW_FRAMES) {
-            int logged = sd ? log_line(dsi, mhz, &stats, load) : 0;
+            int logged = sd ? log_line(dsi, mhz, &stats, &work, load) : 0;
             consoleClear();
             iprintf("OoT DSi - M0 probe\n\n");
             iprintf("DSI: %s\n", dsi ? "YES" : "NO");
             iprintf("CPU: %dMHZ\n", mhz);
             iprintf("SD:  %s\n\n", logged ? "OK" : "FAIL");
             iprintf("frames: %lu\n", (unsigned long)stats.n);
-            iprintf("min: %lu.%03lu ms\n", (unsigned long)(stats.min_us / 1000),
-                    (unsigned long)(stats.min_us % 1000));
-            iprintf("avg: %lu.%03lu ms\n", (unsigned long)(fs_avg_us(&stats) / 1000),
-                    (unsigned long)(fs_avg_us(&stats) % 1000));
-            iprintf("max: %lu.%03lu ms\n", (unsigned long)(stats.max_us / 1000),
-                    (unsigned long)(stats.max_us % 1000));
-            iprintf("over 50ms: %lu\n\n", (unsigned long)stats.over_budget);
+            iprintf("period (vblank to vblank)\n");
+            print_ms(" min:", stats.min_us);
+            print_ms(" avg:", fs_avg_us(&stats));
+            print_ms(" max:", stats.max_us);
+            iprintf("work (load + draw)\n");
+            print_ms(" min:", work.min_us);
+            print_ms(" avg:", fs_avg_us(&work));
+            print_ms(" max:", work.max_us);
+            iprintf(" over 50ms: %lu\n\n", (unsigned long)work.over_budget);
             iprintf("load: %lu iters\n", (unsigned long)load);
             iprintf("UP/DOWN: load +/- %u\n", LOAD_STEP);
             fs_reset(&stats);
-            /* Restart timing so the window's slow log/print is not counted. */
+            fs_reset(&work);
+            /* Realign to a vblank so the slow log/print does not leave a
+             * partial first frame in the next window. */
+            swiWaitForVBlank();
             prev = cpuGetTiming();
         }
     }
