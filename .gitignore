@@ -8,3 +8,4 @@ baseroms/*
 build/
 .DS_Store
 .superpowers/
+tests/host/test_frame_stats
