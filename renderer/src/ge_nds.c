@@ -6,11 +6,11 @@
 #include <nds.h>
 #include "ge_nds.h"
 
-static int sCull = GE_CULL_NONE;
+static int sCull = GE_CULL_NONE, sAlpha = 31;
 
-static u32 poly_fmt(int mode) {
+static u32 poly_fmt(int mode, int alpha) {
     u32 cull = mode == GE_CULL_BACK ? POLY_CULL_BACK : mode == GE_CULL_FRONT ? POLY_CULL_FRONT : POLY_CULL_NONE;
-    return POLY_ALPHA(31) | cull;
+    return POLY_ALPHA(alpha) | cull;
 }
 
 static void load4x4(const int32_t m[16]) {
@@ -19,7 +19,7 @@ static void load4x4(const int32_t m[16]) {
 
 static void begin_frame(void *ctx) {
     (void)ctx;
-    glPolyFmt(poly_fmt(sCull));
+    glPolyFmt(poly_fmt(sCull, sAlpha));
     glBegin(GL_TRIANGLES);
 }
 
@@ -49,11 +49,12 @@ static void load_modelview(void *ctx, const int32_t m[16]) {
     load4x4(m);
 }
 
-static void set_cull(void *ctx, int mode) {
+static void set_poly(void *ctx, int cull, int alpha31) {
     (void)ctx;
-    sCull = mode;
+    sCull = cull;
+    sAlpha = alpha31;
     /* Polygon attributes latch on the next BEGIN_VTXS. */
-    glPolyFmt(poly_fmt(sCull));
+    glPolyFmt(poly_fmt(sCull, sAlpha));
     glBegin(GL_TRIANGLES);
 }
 
@@ -76,7 +77,7 @@ static const GeBackend sBackend = {
     .set_viewport = set_viewport,
     .load_projection = load_projection,
     .load_modelview = load_modelview,
-    .set_cull = set_cull,
+    .set_poly = set_poly,
     .triangle = triangle,
 };
 

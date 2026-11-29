@@ -20,9 +20,10 @@ static void model(void *c, const int32_t m[16]) {
     memcpy(r->model, m, sizeof(r->model));
     r->model_loads++;
 }
-static void cull(void *c, int mode) {
+static void poly(void *c, int mode, int alpha31) {
     Rec *r = c;
     r->cull = mode;
+    r->alpha = alpha31;
     r->cull_calls++;
 }
 static void vp(void *c, int x, int y, int w, int h) {
@@ -53,7 +54,7 @@ void rec_init(Rec *r, GeBackend *be) {
     be->set_viewport = vp;
     be->load_projection = proj;
     be->load_modelview = model;
-    be->set_cull = cull;
+    be->set_poly = poly;
     be->triangle = tri;
     be->tex_upload = upload;
     be->bind_texture = bind;

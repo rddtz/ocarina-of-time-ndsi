@@ -20,7 +20,7 @@ $(BUILD)/test_gbi: test_gbi.c | $(BUILD)
 $(BUILD)/test_mtx: test_mtx.c $(SRC)/mtx_convert.c | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $^
 
-DEC    := $(SRC)/rsp_decode.c $(SRC)/mtx_convert.c $(SRC)/rsp_light.c $(SRC)/rdp_tex.c $(SRC)/tex_decode.c rec_backend.c
+DEC    := $(SRC)/rsp_decode.c $(SRC)/mtx_convert.c $(SRC)/rsp_light.c $(SRC)/rdp_tex.c $(SRC)/tex_decode.c $(SRC)/rsp_cc.c $(SRC)/tex_cache.c $(SRC)/tex_pack.c rec_backend.c
 
 $(BUILD)/test_decode: test_decode.c $(DEC) | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $^

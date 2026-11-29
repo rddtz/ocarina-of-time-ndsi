@@ -40,6 +40,8 @@ typedef struct {
     int count;
 } RspLights;
 
+struct TexCache;
+
 typedef struct {
     const GeBackend *be;
     RspResolve resolve;
@@ -50,7 +52,7 @@ typedef struct {
     int32_t model[RSP_MTX_DEPTH][16]; /* s15.16 */
     int model_top;
     int model_dirty;
-    int cull_sent;
+    int poly_sent;               /* cull | alpha << 2 last given to set_poly */
     RspLights lights;
     int32_t light_coeff[RSP_LIGHTS_MAX][3]; /* Q12 light dirs in model space */
     int lights_dirty;
@@ -61,11 +63,15 @@ typedef struct {
     uint8_t prim[4], env[4], fill[4], prim_lod;
     uint64_t combine;            /* G_SETCOMBINE: (w0 & 0xFFFFFF) << 32 | w1 */
     int tex_dirty;
+    struct TexCache *tcache;     /* NULL: no textures, no combiner (M1a) */
+    const GeTex *tex_bound;
+    int tex_bound_valid;
     RspCounters cnt;
 } RspState;
 
 void rsp_init(RspState *st, const GeBackend *be, RspResolve resolve);
 int rsp_run(RspState *st, const Gfx *dl);
+void rsp_set_tex_cache(RspState *st, struct TexCache *c);
 void *rsp_resolve_simple(uint32_t w1, const uintptr_t seg[16]);
 
 #endif

@@ -6,8 +6,16 @@
 #include "rsp_decode.h"
 #include "mtx_convert.h"
 #include "rsp_light.h"
+#include "rsp_cc.h"
+#include "tex_cache.h"
 
 #define OPCODE(w0) ((uint8_t)((w0) >> 24))
+
+void rsp_set_tex_cache(RspState *st, struct TexCache *c) {
+    st->tcache = c;
+    st->tex_dirty = 1;
+    st->tex_bound_valid = 0;
+}
 
 void *rsp_resolve_simple(uint32_t w1, const uintptr_t seg[16]) {
     uintptr_t base = seg[(w1 >> 24) & 0xF];
@@ -21,7 +29,7 @@ void rsp_init(RspState *st, const GeBackend *be, RspResolve resolve) {
     st->resolve = resolve;
     for (int i = 0; i < 16; i++) st->proj[i] = st->model[0][i] = (i % 5 == 0) ? 65536 : 0;
     st->model_dirty = 1;
-    st->cull_sent = -1;
+    st->poly_sent = -1;
     st->tex_dirty = 1;
 }
 
@@ -81,19 +89,64 @@ static int cull_mode(uint32_t gm) {
     }
 }
 
-/* Send pending state right before a triangle needs it. */
-static void flush_state(RspState *st) {
+static void flush_model(RspState *st) {
     if (st->model_dirty) {
         int32_t m[16];
         mtx_ge_model(st->model[st->model_top], m);
         st->be->load_modelview(st->be->ctx, m);
         st->model_dirty = 0;
     }
-    int cull = cull_mode(st->geometry_mode);
-    if (cull != st->cull_sent) {
-        st->be->set_cull(st->be->ctx, cull);
-        st->cull_sent = cull;
+}
+
+static void flush_poly(RspState *st, int alpha31) {
+    int poly = cull_mode(st->geometry_mode) | alpha31 << 2;
+    if (poly != st->poly_sent) {
+        st->be->set_poly(st->be->ctx, poly & 3, alpha31);
+        st->poly_sent = poly;
     }
+}
+
+static int two_cycle(const RspState *st) {
+    return (st->other_h & (3u << G_MDSFT_CYCLETYPE)) == G_CYC_2CYCLE;
+}
+
+static void flush_tex(RspState *st) {
+    if (!st->tex_dirty) return;
+    st->tex_dirty = 0;
+    const GeTex *t = 0;
+    if (st->tex_on && cc_uses_texture(st->combine, two_cycle(st))) {
+        TexDesc d;
+        if (!rdp_tex_desc(&st->rdp, st->tex_tile, &d)) t = tex_cache_get(st->tcache, &d);
+    }
+    if (!st->tex_bound_valid || t != st->tex_bound) {
+        st->be->bind_texture(st->be->ctx, t);
+        st->tex_bound = t;
+        st->tex_bound_valid = 1;
+    }
+}
+
+/* N64 s10.5 texture coordinate -> DS t16 (12.4 texels) for one axis of the render tile. */
+static int16_t tex_coord(int16_t tc, uint16_t scale, uint8_t shift, uint16_t ul) {
+    int32_t s = ((int32_t)tc * scale) >> 16;
+    if (shift >= 1 && shift <= 10) s >>= shift;
+    else if (shift >= 11) s <<= 16 - shift;
+    s -= (int32_t)ul << 3;
+    s >>= 1;
+    return (int16_t)(s < -32768 ? -32768 : s > 32767 ? 32767 : s);
+}
+
+static void shade_vtx(const RspState *st, const GeVtx *src, int two, GeVtx *out) {
+    const RdpTile *tile = &st->rdp.tile[st->tex_tile & 7];
+    CcInputs in;
+    uint8_t c[4];
+    *out = *src;
+    in.shade[0] = src->r, in.shade[1] = src->g, in.shade[2] = src->b, in.shade[3] = src->a;
+    for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i];
+    in.prim_lod = st->prim_lod;
+    cc_eval(st->combine, two, &in, c);
+    out->r = c[0], out->g = c[1], out->b = c[2], out->a = c[3];
+    out->s = tex_coord(src->s, st->tex_sc, tile->shifts, tile->uls);
+    out->t = tex_coord(src->t, st->tex_tc, tile->shiftt, tile->ult);
 }
 
 static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
@@ -103,9 +156,25 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         return;
     }
     if ((st->geometry_mode & G_CULL_BOTH) == G_CULL_BOTH) return;
-    flush_state(st);
+    if (!st->tcache) {
+        flush_model(st);
+        flush_poly(st, 31);
+        st->cnt.tris++;
+        st->be->triangle(st->be->ctx, &st->vtx[a].v, &st->vtx[b].v, &st->vtx[c].v);
+        return;
+    }
+    int two = two_cycle(st);
+    GeVtx v[3];
+    shade_vtx(st, &st->vtx[a].v, two, &v[0]);
+    int alpha31 = v[0].a >> 3;
+    if (!alpha31) return; /* DS alpha 0 draws wireframe; the N64 polygon is invisible */
+    shade_vtx(st, &st->vtx[b].v, two, &v[1]);
+    shade_vtx(st, &st->vtx[c].v, two, &v[2]);
+    flush_model(st);
+    flush_tex(st);
+    flush_poly(st, alpha31);
     st->cnt.tris++;
-    st->be->triangle(st->be->ctx, &st->vtx[a].v, &st->vtx[b].v, &st->vtx[c].v);
+    st->be->triangle(st->be->ctx, &v[0], &v[1], &v[2]);
 }
 
 static void tri_word(RspState *st, uint32_t w) {
@@ -227,7 +296,7 @@ static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
             uint32_t len = (w0 & 0xFF) + 1, shift = 32 - ((w0 >> 8) & 0xFF) - len;
             uint32_t mask = (len >= 32 ? 0xFFFFFFFFu : ((1u << len) - 1)) << shift;
             st->other_h = (st->other_h & ~mask) | (w1 & mask);
-            return 1;
+            break;
         }
         case G_SETTIMG:
             rdp_set_timg(&st->rdp, w0, resolve(st, w1));
@@ -264,7 +333,7 @@ static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
         }
         case G_SETCOMBINE:
             st->combine = ((uint64_t)(w0 & 0xFFFFFF) << 32) | w1;
-            return 1;
+            break;
         default:
             return 0;
     }

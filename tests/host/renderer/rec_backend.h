@@ -10,7 +10,7 @@ typedef struct {
     GeVtx tri[REC_TRIS][3];
     int proj_loads, model_loads;
     int32_t proj[16], model[16];
-    int cull, cull_calls;
+    int cull, cull_calls, alpha;
     int vp[4], vp_calls;
     int uploads, binds;
     uint32_t last_upload_off, last_upload_bytes;

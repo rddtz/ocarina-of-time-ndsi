@@ -27,7 +27,7 @@ typedef struct GeBackend {
     void (*set_viewport)(void *ctx, int x, int y, int w, int h); /* DS pixels, 256x192 */
     void (*load_projection)(void *ctx, const int32_t m[16]);      /* 20.12, m[i*4+j] = row i, col j */
     void (*load_modelview)(void *ctx, const int32_t m[16]);       /* 20.12, model scale folded in */
-    void (*set_cull)(void *ctx, int mode);                        /* GE_CULL_* */
+    void (*set_poly)(void *ctx, int cull, int alpha31);           /* GE_CULL_*, alpha 1..31 */
     void (*triangle)(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c);
     /* data stays valid until the next frame; the copy may wait for VBlank */
     void (*tex_upload)(void *ctx, uint32_t vram_off, const void *data, uint32_t bytes);
