@@ -61,12 +61,38 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
     }
 }
 
+static int cull_mode(uint32_t gm) {
+    switch (gm & G_CULL_BOTH) {
+        case G_CULL_FRONT: return GE_CULL_FRONT;
+        case G_CULL_BACK: return GE_CULL_BACK;
+        default: return GE_CULL_NONE;
+    }
+}
+
+/* Send pending state right before a triangle needs it. */
+static void flush_state(RspState *st) {
+    if (st->model_dirty) {
+        int32_t m[16];
+        memcpy(m, st->model[st->model_top], sizeof(m));
+        mtx_scale_model(m);
+        st->be->load_modelview(st->be->ctx, m);
+        st->model_dirty = 0;
+    }
+    int cull = cull_mode(st->geometry_mode);
+    if (cull != st->cull_sent) {
+        st->be->set_cull(st->be->ctx, cull);
+        st->cull_sent = cull;
+    }
+}
+
 static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     a >>= 1, b >>= 1, c >>= 1; /* F3DEX2 indices are stored doubled */
     if (a >= RSP_VTX_MAX || b >= RSP_VTX_MAX || c >= RSP_VTX_MAX) {
         st->cnt.tris_oob++;
         return;
     }
+    if ((st->geometry_mode & G_CULL_BOTH) == G_CULL_BOTH) return;
+    flush_state(st);
     st->cnt.tris++;
     st->be->triangle(st->be->ctx, &st->vtx[a].v, &st->vtx[b].v, &st->vtx[c].v);
 }
@@ -87,6 +113,68 @@ static void moveword(RspState *st, uint32_t w0, uint32_t w1) {
     }
 }
 
+static void matrix(RspState *st, uint32_t w0, uint32_t w1) {
+    uint32_t p = (w0 & 0xFF) ^ G_MTX_PUSH; /* F3DEX2 stores the push bit inverted */
+    const uint32_t *words = resolve(st, w1);
+    if (!words) return;
+    int32_t m[16];
+    mtx_n64_to_ds(words, m);
+    int32_t *dst;
+    if (p & G_MTX_PROJECTION) {
+        dst = st->proj;
+    } else {
+        if (p & G_MTX_PUSH) {
+            if (st->model_top + 1 < RSP_MTX_DEPTH) {
+                memcpy(st->model[st->model_top + 1], st->model[st->model_top], sizeof(m));
+                st->model_top++;
+            }
+        }
+        dst = st->model[st->model_top];
+        st->model_dirty = 1;
+    }
+    if (p & G_MTX_LOAD) {
+        memcpy(dst, m, sizeof(m));
+    } else {
+        mtx_mul(m, dst, dst); /* N64: new = M * current */
+    }
+    if (p & G_MTX_PROJECTION) st->be->load_projection(st->be->ctx, st->proj);
+}
+
+static void pop_matrix(RspState *st, uint32_t w1) {
+    uint32_t n = w1 / 64;
+    while (n--) {
+        if (st->model_top == 0) {
+            st->cnt.mtx_pop_empty++;
+            return;
+        }
+        st->model_top--;
+        st->model_dirty = 1;
+    }
+}
+
+/* N64 viewport (quarter pixels, 320x240) -> DS pixels (256x192). */
+static void viewport(RspState *st, const Vp_t *vp) {
+    int x0 = (vp->vtrans[0] - vp->vscale[0]) / 4;
+    int y0 = (vp->vtrans[1] - vp->vscale[1]) / 4;
+    int w = 2 * vp->vscale[0] / 4;
+    int h = 2 * vp->vscale[1] / 4;
+    if (h < 0) h = -h;
+    st->be->set_viewport(st->be->ctx, x0 * 256 / 320, y0 * 192 / 240, w * 256 / 320, h * 192 / 240);
+}
+
+static void movemem(RspState *st, uint32_t w0, uint32_t w1) {
+    uint32_t index = w0 & 0xFF;
+    const void *src = resolve(st, w1);
+    if (!src) return;
+    switch (index) {
+        case G_MV_VIEWPORT:
+            viewport(st, src);
+            break;
+        default:
+            break;
+    }
+}
+
 /* Opcodes that are valid but need no work at this stage. */
 static int ignored(uint8_t op) {
     switch (op) {
@@ -99,10 +187,6 @@ static int ignored(uint8_t op) {
         case G_SETOTHERMODE_L:
         case G_SETOTHERMODE_H:
         case G_TEXTURE:
-        case G_MTX:
-        case G_POPMTX:
-        case G_GEOMETRYMODE:
-        case G_MOVEMEM:
             return 1;
         default:
             return op >= 0xE4; /* RDP commands (M1b) */
@@ -132,6 +216,18 @@ int rsp_run(RspState *st, const Gfx *dl) {
                 break;
             case G_MOVEWORD:
                 moveword(st, w0, w1);
+                break;
+            case G_MTX:
+                matrix(st, w0, w1);
+                break;
+            case G_POPMTX:
+                pop_matrix(st, w1);
+                break;
+            case G_GEOMETRYMODE:
+                st->geometry_mode = (st->geometry_mode & (w0 | 0xFF000000u)) | w1;
+                break;
+            case G_MOVEMEM:
+                movemem(st, w0, w1);
                 break;
             case G_DL: {
                 const Gfx *target = resolve(st, w1);
