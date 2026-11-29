@@ -1,16 +1,31 @@
-/* M1a renderer demo: a lit cube display list through the F3DEX2 decoder. */
+/* M1a renderer demo: a lit cube display list through the F3DEX2 decoder.
+ * A pauses the rotation. The bottom screen compares the GE clip coords of
+ * two vertices (PosTest) with a float reference, in 20.12 raw. */
 #include <nds.h>
+#include <nds/arm9/postest.h>
 #include <stdio.h>
 
 #include "gfx_nds.h"
 #include "scene.h"
+
+static void show_vertex(float angle, int i) {
+    int16_t p[3];
+    int32_t want[4];
+    scene_expect(angle, i, p, want);
+    PosTest(p[0], p[1], p[2]);
+    int32_t got[4] = {PosTestXresult(), PosTestYresult(), PosTestZresult(), PosTestWresult()};
+    iprintf("v%d (%d,%d,%d)\n", i, p[0], p[1], p[2]);
+    static const char axis[4] = {'x', 'y', 'z', 'w'};
+    for (int k = 0; k < 4; k++)
+        iprintf(" %c ge %9ld ref %9ld\n", axis[k], (long)got[k], (long)want[k]);
+}
 
 int main(void) {
     if (isDSiMode()) setCpuClock(true);
     lcdMainOnTop();
     videoSetMode(MODE_0_3D);
     glInit();
-    glClearColor(2, 2, 6, 31);
+    glClearColor(4, 9, 7, 31); /* distinct from the ambient-only faces */
     glClearPolyID(63);
     glClearDepth(0x7FFF);
     glViewport(0, 0, 255, 191);
@@ -18,17 +33,24 @@ int main(void) {
     gfx_init();
 
     float angle = 0.0f;
+    int paused = 0;
     for (int frame = 0;; frame++) {
+        scanKeys();
+        if (keysDown() & KEY_A) paused = !paused;
+
         gfx_start_frame();
         gfx_run(scene_build(angle));
-        gfx_end_frame();
-        swiWaitForVBlank();
-        angle += 0.03f;
         if ((frame & 31) == 0) {
             consoleClear();
-            iprintf("OoT DSi - M1a renderer demo\n\n");
-            iprintf("tris:   %u\n", gfx_tri_count());
-            iprintf("errors: %u\n", gfx_error_count());
+            iprintf("OoT DSi - M1a renderer demo\n");
+            iprintf("tris: %u errors: %u %s\n\n", gfx_tri_count(), gfx_error_count(),
+                    paused ? "PAUSED" : "(A=pause)");
+            iprintf("angle %ld mrad\n", (long)(angle * 1000.0f));
+            show_vertex(angle, 0);
+            show_vertex(angle, 6);
         }
+        gfx_end_frame();
+        swiWaitForVBlank();
+        if (!paused) angle += 0.03f;
     }
 }

@@ -31,7 +31,7 @@ static struct {
 } sMisc = {
     {{{640, 480, 511, 0}, {640, 480, 511, 0}}},
     {{255, 240, 220}, 0, {255, 240, 220}, 0, {60, 70, 90}, 0},
-    {{40, 40, 60}, 0, {40, 40, 60}, 0, {0, 0, 0}, 0},
+    {{90, 70, 50}, 0, {90, 70, 50}, 0, {0, 0, 0}, 0},
 };
 static Gfx sDl[64];
 
@@ -70,6 +70,24 @@ static void model(float m[4][4], float a) {
     };
     for (int i = 0; i < 4; i++)
         for (int j = 0; j < 4; j++) m[i][j] = r[i][j];
+}
+
+/* Float reference for vertex i: clip coords as 20.12 raw (GE units). */
+void scene_expect(float angle, int i, int16_t pos[3], int32_t clip[4]) {
+    float mm[4][4], pm[4][4], w[4], c[4];
+    model(mm, angle);
+    perspective(pm, 60.0f, 4.0f / 3.0f, 10.0f, 2000.0f);
+    float v[4] = {sCube[i].v.ob[0], sCube[i].v.ob[1], sCube[i].v.ob[2], 1.0f};
+    for (int j = 0; j < 4; j++) {
+        w[j] = 0.0f;
+        for (int k = 0; k < 4; k++) w[j] += v[k] * mm[k][j];
+    }
+    for (int j = 0; j < 4; j++) {
+        c[j] = 0.0f;
+        for (int k = 0; k < 4; k++) c[j] += w[k] * pm[k][j];
+        clip[j] = (int32_t)(c[j] * 4096.0f);
+    }
+    for (int j = 0; j < 3; j++) pos[j] = sCube[i].v.ob[j];
 }
 
 #define SEGADDR(seg, ptr, base) (((seg) << 24) | (uint32_t)((uintptr_t)(ptr) - (uintptr_t)(base)))
