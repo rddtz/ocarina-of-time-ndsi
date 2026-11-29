@@ -13,6 +13,13 @@ typedef struct {
     uint8_t r, g, b, a;
 } GeVtx;
 
+/* A texture resident in texture VRAM. format: GE_TEX_* (tex_pack.h), size 8 << log. */
+typedef struct {
+    uint32_t vram_off;
+    uint8_t format, log_w, log_h;
+    uint8_t repeat_s, repeat_t, mirror_s, mirror_t;
+} GeTex;
+
 typedef struct GeBackend {
     void *ctx;
     void (*begin_frame)(void *ctx);
@@ -22,6 +29,9 @@ typedef struct GeBackend {
     void (*load_modelview)(void *ctx, const int32_t m[16]);       /* 20.12, model scale folded in */
     void (*set_cull)(void *ctx, int mode);                        /* GE_CULL_* */
     void (*triangle)(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c);
+    /* data stays valid until the next frame; the copy may wait for VBlank */
+    void (*tex_upload)(void *ctx, uint32_t vram_off, const void *data, uint32_t bytes);
+    void (*bind_texture)(void *ctx, const GeTex *t); /* NULL = untextured */
 } GeBackend;
 
 #endif

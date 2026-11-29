@@ -1,0 +1,48 @@
+#ifndef TEX_CACHE_H
+#define TEX_CACHE_H
+
+#include <stdint.h>
+#include "ge_backend.h"
+#include "tex_decode.h"
+
+#define TEX_VRAM_BYTES (256u * 1024u)  /* VRAM banks A+B */
+#define TEX_CACHE_ENTRIES 512
+#define TEX_STAGE_BYTES (128u * 1024u) /* packed data waiting for the VBlank copy */
+
+typedef struct {
+    const uint8_t *addr;
+    uint32_t tlut_hash;
+    uint16_t w, h, line;
+    uint8_t fmt, siz, cms, cmt, masks, maskt;
+} TexKey;
+
+typedef struct {
+    TexKey key;
+    GeTex tex;
+    uint32_t bytes;
+    uint32_t last_frame;
+    uint8_t used;
+} TexEntry;
+
+typedef struct {
+    uint32_t hits, misses, uploads, fails;
+} TexCacheStats;
+
+typedef struct TexCache {
+    const GeBackend *be;
+    TexEntry e[TEX_CACHE_ENTRIES];
+    uint32_t ring;       /* next VRAM offset */
+    uint32_t frame;
+    uint32_t stage_used;
+    TexCacheStats stats;
+    uint8_t stage[TEX_STAGE_BYTES];
+    uint8_t rgba[TEX_DECODE_MAX_TEXELS * 4];
+} TexCache;
+
+void tex_cache_init(TexCache *c, const GeBackend *be);
+/* frame++ and staging reset; call after the backend copied this frame's uploads */
+void tex_cache_begin_frame(TexCache *c);
+/* NULL: unsupported, too big, staging or VRAM full (stats.fails) */
+const GeTex *tex_cache_get(TexCache *c, const TexDesc *d);
+
+#endif

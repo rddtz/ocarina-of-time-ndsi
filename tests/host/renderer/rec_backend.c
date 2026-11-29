@@ -30,6 +30,18 @@ static void vp(void *c, int x, int y, int w, int h) {
     r->vp[0] = x, r->vp[1] = y, r->vp[2] = w, r->vp[3] = h;
     r->vp_calls++;
 }
+static void upload(void *c, uint32_t off, const void *data, uint32_t bytes) {
+    Rec *r = c;
+    (void)data;
+    r->uploads++;
+    r->last_upload_off = off;
+    r->last_upload_bytes = bytes;
+}
+static void bind(void *c, const GeTex *t) {
+    Rec *r = c;
+    r->bound = t;
+    r->binds++;
+}
 static void nop(void *c) { (void)c; }
 
 void rec_init(Rec *r, GeBackend *be) {
@@ -43,4 +55,6 @@ void rec_init(Rec *r, GeBackend *be) {
     be->load_modelview = model;
     be->set_cull = cull;
     be->triangle = tri;
+    be->tex_upload = upload;
+    be->bind_texture = bind;
 }
