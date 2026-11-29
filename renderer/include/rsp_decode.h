@@ -30,10 +30,11 @@ typedef struct {
     int8_t dir[3];
 } RspLight;
 
+/* slot[0..count-1] are directional lights, slot[count] is the ambient,
+ * as F3DEX2 lays them out (G_MV_LIGHT offset / 24 - 2). */
 typedef struct {
-    uint8_t ambient[3];
-    RspLight light[RSP_LIGHTS_MAX];
-    int count; /* directional lights in use */
+    RspLight slot[RSP_LIGHTS_MAX + 1];
+    int count;
 } RspLights;
 
 typedef struct {
@@ -48,6 +49,8 @@ typedef struct {
     int model_dirty;
     int cull_sent;
     RspLights lights;
+    int32_t light_coeff[RSP_LIGHTS_MAX][3]; /* Q12 light dirs in model space */
+    int lights_dirty;
     RspCounters cnt;
 } RspState;
 

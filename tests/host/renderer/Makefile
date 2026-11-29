@@ -6,7 +6,7 @@ CFLAGS := -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-br
           -include host_ultratypes.h -I$(ROOT)/game/include -I$(ROOT)/renderer/include -I$(ROOT)/renderer/src -I.
 BUILD  := build
 
-TESTS  := test_gbi test_mtx test_decode test_matrix_state
+TESTS  := test_gbi test_mtx test_decode test_matrix_state test_light
 SRC    := $(ROOT)/renderer/src
 
 all: run
@@ -20,13 +20,16 @@ $(BUILD)/test_gbi: test_gbi.c | $(BUILD)
 $(BUILD)/test_mtx: test_mtx.c $(SRC)/mtx_convert.c | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $^
 
-DEC    := $(SRC)/rsp_decode.c $(SRC)/mtx_convert.c rec_backend.c
+DEC    := $(SRC)/rsp_decode.c $(SRC)/mtx_convert.c $(SRC)/rsp_light.c rec_backend.c
 
 $(BUILD)/test_decode: test_decode.c $(DEC) | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $^
 
 $(BUILD)/test_matrix_state: test_matrix_state.c $(DEC) | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $^
+
+$(BUILD)/test_light: test_light.c $(DEC) | $(BUILD)
+	$(CC) $(CFLAGS) -o $@ $^ -lm
 
 run: $(addprefix $(BUILD)/,$(TESTS))
 	@for t in $^; do ./$$t || exit 1; done

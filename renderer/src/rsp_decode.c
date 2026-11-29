@@ -5,6 +5,7 @@
 #include <string.h>
 #include "rsp_decode.h"
 #include "mtx_convert.h"
+#include "rsp_light.h"
 
 #define OPCODE(w0) ((uint8_t)((w0) >> 24))
 
@@ -43,6 +44,11 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
     }
     const Vtx *src = resolve(st, w1);
     if (!src) return;
+    int lighting = (st->geometry_mode & G_LIGHTING) != 0;
+    if (lighting && st->lights_dirty) {
+        light_prepare(&st->lights, st->model[st->model_top], st->light_coeff);
+        st->lights_dirty = 0;
+    }
     for (uint32_t i = 0; i < n; i++) {
         const Vtx_t *s = &src[i].v;
         RspVtx *d = &st->vtx[end - n + i];
@@ -58,6 +64,11 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
         d->nx = (int8_t)s->cn[0];
         d->ny = (int8_t)s->cn[1];
         d->nz = (int8_t)s->cn[2];
+        if (lighting) {
+            uint8_t rgb[3];
+            light_vertex(&st->lights, st->light_coeff, d->nx, d->ny, d->nz, rgb);
+            d->v.r = rgb[0], d->v.g = rgb[1], d->v.b = rgb[2];
+        }
     }
 }
 
@@ -108,6 +119,12 @@ static void moveword(RspState *st, uint32_t w0, uint32_t w1) {
         case G_MW_SEGMENT:
             st->seg[(offset / 4) & 0xF] = w1;
             break;
+        case G_MW_NUMLIGHT: {
+            uint32_t n = w1 / 24;
+            st->lights.count = (int)(n > RSP_LIGHTS_MAX ? RSP_LIGHTS_MAX : n);
+            st->lights_dirty = 1;
+            break;
+        }
         default:
             break;
     }
@@ -131,6 +148,7 @@ static void matrix(RspState *st, uint32_t w0, uint32_t w1) {
         }
         dst = st->model[st->model_top];
         st->model_dirty = 1;
+        st->lights_dirty = 1;
     }
     if (p & G_MTX_LOAD) {
         memcpy(dst, m, sizeof(m));
@@ -149,6 +167,7 @@ static void pop_matrix(RspState *st, uint32_t w1) {
         }
         st->model_top--;
         st->model_dirty = 1;
+        st->lights_dirty = 1;
     }
 }
 
@@ -170,6 +189,18 @@ static void movemem(RspState *st, uint32_t w0, uint32_t w1) {
         case G_MV_VIEWPORT:
             viewport(st, src);
             break;
+        case G_MV_LIGHT: {
+            int slot = (int)(((w0 >> 8) & 0xFF) * 8) / 24 - 2;
+            if (slot >= 0 && slot <= RSP_LIGHTS_MAX) {
+                const Light_t *l = src;
+                for (int k = 0; k < 3; k++) {
+                    st->lights.slot[slot].col[k] = l->col[k];
+                    st->lights.slot[slot].dir[k] = l->dir[k];
+                }
+                st->lights_dirty = 1;
+            }
+            break;
+        }
         default:
             break;
     }
