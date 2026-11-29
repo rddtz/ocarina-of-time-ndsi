@@ -9,3 +9,5 @@ build/
 .DS_Store
 .superpowers/
 tests/host/test_frame_stats
+probe/build/
+probe/*.elf
