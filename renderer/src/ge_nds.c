@@ -1,12 +1,23 @@
 /*
  * GeBackend for the DS geometry engine. Vertices arrive as raw N64 s16 and
  * are sent as v16; the model matrix already carries the 4096 scale.
+ * Texture VRAM: banks A+B as slots 0-1 (one 256KB space), bank E holds the
+ * A5I3 gray palette. Uploads queue up and are copied after VBlank.
  * This file sees libnds only, never gbi.h (their u32 typedefs differ).
  */
 #include <nds.h>
 #include "ge_nds.h"
 
+#define QUEUE_MAX 256
+
 static int sCull = GE_CULL_NONE, sAlpha = 31;
+static int sVp[4] = {0, 0, 256, 192};
+
+static struct {
+    uint32_t off, bytes;
+    const void *data;
+} sQueue[QUEUE_MAX];
+static int sQueued, sQueueDropped;
 
 static u32 poly_fmt(int mode, int alpha) {
     u32 cull = mode == GE_CULL_BACK ? POLY_CULL_BACK : mode == GE_CULL_FRONT ? POLY_CULL_FRONT : POLY_CULL_NONE;
@@ -15,6 +26,38 @@ static u32 poly_fmt(int mode, int alpha) {
 
 static void load4x4(const int32_t m[16]) {
     for (int i = 0; i < 16; i++) MATRIX_LOAD4x4 = m[i];
+}
+
+void ge_nds_init(void) {
+    vramSetBankA(VRAM_A_TEXTURE_SLOT0);
+    vramSetBankB(VRAM_B_TEXTURE_SLOT1);
+    /* A5I3 palette: 8 grays at palette offset 0 */
+    vramSetBankE(VRAM_E_LCD);
+    for (int i = 0; i < 8; i++) {
+        int g = i * 31 / 7;
+        VRAM_E[i] = (u16)RGB15(g, g, g);
+    }
+    vramSetBankE(VRAM_E_TEX_PALETTE);
+    glEnable(GL_TEXTURE_2D | GL_BLEND);
+    GFX_TEX_FORMAT = 0;
+    GFX_PAL_FORMAT = 0;
+}
+
+void ge_nds_tex_sync(void) {
+    if (!sQueued) return;
+    vramSetBankA(VRAM_A_LCD);
+    vramSetBankB(VRAM_B_LCD);
+    for (int i = 0; i < sQueued; i++) {
+        DC_FlushRange(sQueue[i].data, sQueue[i].bytes);
+        dmaCopyWords(3, sQueue[i].data, (u8 *)VRAM_A + sQueue[i].off, sQueue[i].bytes);
+    }
+    vramSetBankA(VRAM_A_TEXTURE_SLOT0);
+    vramSetBankB(VRAM_B_TEXTURE_SLOT1);
+    sQueued = 0;
+}
+
+int ge_nds_queue_dropped(void) {
+    return sQueueDropped;
 }
 
 static void begin_frame(void *ctx) {
@@ -27,11 +70,14 @@ static void end_frame(void *ctx) {
     (void)ctx;
     glEnd();
     glFlush(0);
+    swiWaitForVBlank();
+    ge_nds_tex_sync();
 }
 
 static void set_viewport(void *ctx, int x, int y, int w, int h) {
     (void)ctx;
     if (w <= 0 || h <= 0) return;
+    sVp[0] = x, sVp[1] = y, sVp[2] = w, sVp[3] = h;
     /* DS viewport is (x1, y1, x2, y2) with y counted from the bottom. */
     glViewport(x, 192 - (y + h), x + w - 1, 191 - y);
 }
@@ -60,6 +106,7 @@ static void set_poly(void *ctx, int cull, int alpha31) {
 
 static inline void vertex(const GeVtx *v) {
     glColor3b(v->r, v->g, v->b);
+    glTexCoord2t16(v->s, v->t);
     glVertex3v16(v->x, v->y, v->z);
 }
 
@@ -68,6 +115,70 @@ static void triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c) 
     vertex(a);
     vertex(b);
     vertex(c);
+}
+
+static void tex_upload(void *ctx, uint32_t vram_off, const void *data, uint32_t bytes) {
+    (void)ctx;
+    if (sQueued == QUEUE_MAX) {
+        sQueueDropped++;
+        return;
+    }
+    sQueue[sQueued].off = vram_off;
+    sQueue[sQueued].data = data;
+    sQueue[sQueued].bytes = bytes;
+    sQueued++;
+}
+
+static void bind_texture(void *ctx, const GeTex *t) {
+    (void)ctx;
+    if (!t) {
+        GFX_TEX_FORMAT = 0;
+    } else {
+        u32 f = (t->vram_off >> 3) | ((u32)t->log_w << 20) | ((u32)t->log_h << 23) | ((u32)t->format << 26) |
+                TEXGEN_TEXCOORD;
+        if (t->repeat_s) f |= GL_TEXTURE_WRAP_S;
+        if (t->repeat_t) f |= GL_TEXTURE_WRAP_T;
+        if (t->mirror_s) f |= GL_TEXTURE_FLIP_S | GL_TEXTURE_WRAP_S;
+        if (t->mirror_t) f |= GL_TEXTURE_FLIP_T | GL_TEXTURE_WRAP_T;
+        GFX_TEX_FORMAT = f;
+        GFX_PAL_FORMAT = 0;
+    }
+    glBegin(GL_TRIANGLES);
+}
+
+/* Screen quad in NDC with identity matrices over the full screen. */
+static void rect(void *ctx, const GeRect *r) {
+    (void)ctx;
+    glMatrixMode(GL_PROJECTION);
+    glPushMatrix();
+    glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW);
+    glPushMatrix();
+    glLoadIdentity();
+    glViewport(0, 0, 255, 191);
+    int a = r->a >> 3;
+    glPolyFmt(poly_fmt(GE_CULL_NONE, a ? a : 1));
+    glBegin(GL_QUAD);
+    glColor3b(r->r, r->g, r->b);
+    int16_t x0 = (int16_t)(r->x0 * 32 - 4096), x1 = (int16_t)(r->x1 * 32 - 4096);
+    int16_t y0 = (int16_t)(4096 - r->y0 * 8192 / 192), y1 = (int16_t)(4096 - r->y1 * 8192 / 192);
+    /* ul, ll, lr, ur: counter-clockwise on screen */
+    glTexCoord2t16(r->s[0], r->t[0]);
+    glVertex3v16(x0, y0, -4000);
+    glTexCoord2t16(r->s[2], r->t[2]);
+    glVertex3v16(x0, y1, -4000);
+    glTexCoord2t16(r->s[3], r->t[3]);
+    glVertex3v16(x1, y1, -4000);
+    glTexCoord2t16(r->s[1], r->t[1]);
+    glVertex3v16(x1, y0, -4000);
+    glEnd();
+    glMatrixMode(GL_PROJECTION);
+    glPopMatrix(1);
+    glMatrixMode(GL_MODELVIEW);
+    glPopMatrix(1);
+    set_viewport(ctx, sVp[0], sVp[1], sVp[2], sVp[3]);
+    glPolyFmt(poly_fmt(sCull, sAlpha));
+    glBegin(GL_TRIANGLES);
 }
 
 static const GeBackend sBackend = {
@@ -79,6 +190,9 @@ static const GeBackend sBackend = {
     .load_modelview = load_modelview,
     .set_poly = set_poly,
     .triangle = triangle,
+    .tex_upload = tex_upload,
+    .bind_texture = bind_texture,
+    .rect = rect,
 };
 
 const GeBackend *ge_nds_backend(void) {

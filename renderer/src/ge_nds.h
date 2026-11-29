@@ -5,5 +5,10 @@
 
 /* GeBackend drawing on the DS geometry engine through libnds. */
 const GeBackend *ge_nds_backend(void);
+/* VRAM banks and the A5I3 palette; call once after glInit */
+void ge_nds_init(void);
+/* Copies queued texture uploads to VRAM; call right after VBlank (end_frame does). */
+void ge_nds_tex_sync(void);
+int ge_nds_queue_dropped(void);
 
 #endif

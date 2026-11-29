@@ -1,16 +1,24 @@
 /* gfx_pc.h-shaped entry points over the decoder and the GE backend. */
 #include "gfx_nds.h"
 #include "rsp_decode.h"
+#include "tex_cache.h"
 #include "ge_nds.h"
 
 static RspState sRsp;
+static TexCache sTex;
 static unsigned sTris;
 
 void gfx_init(void) {
+    ge_nds_init();
     rsp_init(&sRsp, ge_nds_backend(), rsp_resolve_simple);
+    tex_cache_init(&sTex, ge_nds_backend());
+    rsp_set_tex_cache(&sRsp, &sTex);
 }
 
 void gfx_start_frame(void) {
+    /* cache entries may have been reused since the last frame */
+    sRsp.tex_bound_valid = 0;
+    sRsp.tex_dirty = 1;
     sRsp.be->begin_frame(sRsp.be->ctx);
 }
 
@@ -21,7 +29,8 @@ void gfx_run(union Gfx *commands) {
 }
 
 void gfx_end_frame(void) {
-    sRsp.be->end_frame(sRsp.be->ctx);
+    sRsp.be->end_frame(sRsp.be->ctx); /* flush, VBlank, texture copy */
+    tex_cache_begin_frame(&sTex);
 }
 
 unsigned gfx_tri_count(void) {
@@ -30,4 +39,10 @@ unsigned gfx_tri_count(void) {
 
 unsigned gfx_error_count(void) {
     return sRsp.cnt.bad_addr + sRsp.cnt.tris_oob + sRsp.cnt.unknown_ops;
+}
+
+void gfx_tex_stats(unsigned *hits, unsigned *misses, unsigned *fails) {
+    *hits = sTex.stats.hits;
+    *misses = sTex.stats.misses;
+    *fails = sTex.stats.fails + (unsigned)ge_nds_queue_dropped();
 }

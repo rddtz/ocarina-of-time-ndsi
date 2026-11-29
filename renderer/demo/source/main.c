@@ -1,4 +1,5 @@
-/* M1a renderer demo: a lit cube display list through the F3DEX2 decoder.
+/* M1b renderer demo: a lit cube with one N64 texture format per face, a
+ * copy-mode TEXRECT and a FILLRECT, all through the F3DEX2 decoder.
  * A pauses the rotation. The bottom screen compares the GE clip coords of
  * two vertices (PosTest) with a float reference, in 20.12 raw. */
 #include <nds.h>
@@ -42,15 +43,17 @@ int main(void) {
         gfx_run(scene_build(angle));
         if ((frame & 31) == 0) {
             consoleClear();
-            iprintf("OoT DSi - M1a renderer demo\n");
-            iprintf("tris: %u errors: %u %s\n\n", gfx_tri_count(), gfx_error_count(),
+            unsigned hits, misses, fails;
+            gfx_tex_stats(&hits, &misses, &fails);
+            iprintf("OoT DSi - M1b renderer demo\n");
+            iprintf("tris: %u errors: %u %s\n", gfx_tri_count(), gfx_error_count(),
                     paused ? "PAUSED" : "(A=pause)");
+            iprintf("tex hits %u misses %u fails %u\n\n", hits, misses, fails);
             iprintf("angle %ld mrad\n", (long)(angle * 1000.0f));
             show_vertex(angle, 0);
             show_vertex(angle, 6);
         }
-        gfx_end_frame();
-        swiWaitForVBlank();
+        gfx_end_frame(); /* waits for VBlank */
         if (!paused) angle += 0.03f;
     }
 }

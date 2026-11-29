@@ -10,8 +10,9 @@ union Gfx;
 void gfx_init(void);
 void gfx_start_frame(void);
 void gfx_run(union Gfx *commands);
-void gfx_end_frame(void);
+void gfx_end_frame(void); /* also waits for VBlank and copies textures */
 unsigned gfx_tri_count(void);   /* triangles sent in the last gfx_run */
 unsigned gfx_error_count(void); /* bad addresses, out-of-range indices, unknown ops */
+void gfx_tex_stats(unsigned *hits, unsigned *misses, unsigned *fails); /* totals since gfx_init */
 
 #endif
