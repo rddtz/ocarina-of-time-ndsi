@@ -1,0 +1,21 @@
+#ifndef TEX_DECODE_H
+#define TEX_DECODE_H
+
+#include <stdint.h>
+
+/* One N64 texture as the RDP would sample it. Bytes are in N64 order. */
+typedef struct {
+    const uint8_t *addr;
+    uint8_t fmt, siz;       /* G_IM_FMT_*, G_IM_SIZ_* */
+    uint16_t width, height; /* texels */
+    uint16_t line_bytes;    /* source row stride */
+    const uint16_t *tlut;   /* CI only: first entry of the palette in use (rgba5551, host order) */
+    uint8_t cms, cmt, masks, maskt;
+} TexDesc;
+
+#define TEX_DECODE_MAX_TEXELS (64u * 64u * 4u) /* 16384 texels, 64 KiB as RGBA8888 */
+
+/* Writes width*height RGBA8888 texels, row-major. 0 ok, -1 unsupported or too big. */
+int tex_decode_rgba8888(const TexDesc *d, uint8_t *out, uint32_t out_texels);
+
+#endif
