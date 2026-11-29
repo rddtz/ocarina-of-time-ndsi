@@ -2,7 +2,7 @@
 #define RSP_DECODE_H
 
 #include <stdint.h>
-#include "ultra64/gbi.h"
+#include "n64_gbi.h"
 #include "ge_backend.h"
 
 #define RSP_VTX_MAX 64

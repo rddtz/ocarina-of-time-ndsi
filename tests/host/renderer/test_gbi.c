@@ -1,6 +1,6 @@
 #include <assert.h>
 #include <stdio.h>
-#include "ultra64/gbi.h"
+#include "n64_gbi.h"
 
 #define OP(g) _SHIFTR((g).words.w0, 24, 8)
 

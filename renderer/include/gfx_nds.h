@@ -1,0 +1,17 @@
+#ifndef GFX_NDS_H
+#define GFX_NDS_H
+
+/*
+ * Renderer entry points with the shape the 3DS fork's main loop calls
+ * (port/src/gfx/gfx_pc.h). Safe to include from libnds code: no gbi.h.
+ */
+union Gfx;
+
+void gfx_init(void);
+void gfx_start_frame(void);
+void gfx_run(union Gfx *commands);
+void gfx_end_frame(void);
+unsigned gfx_tri_count(void);   /* triangles sent in the last gfx_run */
+unsigned gfx_error_count(void); /* bad addresses, out-of-range indices, unknown ops */
+
+#endif
