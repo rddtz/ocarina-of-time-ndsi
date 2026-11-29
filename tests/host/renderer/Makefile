@@ -6,7 +6,7 @@ CFLAGS := -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-missing-br
           -include host_ultratypes.h -I$(ROOT)/game/include -I$(ROOT)/renderer/include -I$(ROOT)/renderer/src -I.
 BUILD  := build
 
-TESTS  := test_gbi test_mtx
+TESTS  := test_gbi test_mtx test_decode
 SRC    := $(ROOT)/renderer/src
 
 all: run
@@ -18,6 +18,11 @@ $(BUILD)/test_gbi: test_gbi.c | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $^
 
 $(BUILD)/test_mtx: test_mtx.c $(SRC)/mtx_convert.c | $(BUILD)
+	$(CC) $(CFLAGS) -o $@ $^
+
+DEC    := $(SRC)/rsp_decode.c $(SRC)/mtx_convert.c rec_backend.c
+
+$(BUILD)/test_decode: test_decode.c $(DEC) | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $^
 
 run: $(addprefix $(BUILD)/,$(TESTS))

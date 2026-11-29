@@ -1,0 +1,19 @@
+#ifndef REC_BACKEND_H
+#define REC_BACKEND_H
+
+#include "ge_backend.h"
+
+#define REC_TRIS 64
+
+typedef struct {
+    int tris;
+    GeVtx tri[REC_TRIS][3];
+    int proj_loads, model_loads;
+    int32_t proj[16], model[16];
+    int cull, cull_calls;
+    int vp[4], vp_calls;
+} Rec;
+
+void rec_init(Rec *r, GeBackend *be);
+
+#endif

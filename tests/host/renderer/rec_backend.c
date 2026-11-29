@@ -1,0 +1,46 @@
+#include <string.h>
+#include "rec_backend.h"
+
+static void tri(void *c, const GeVtx *a, const GeVtx *b, const GeVtx *d) {
+    Rec *r = c;
+    if (r->tris < REC_TRIS) {
+        r->tri[r->tris][0] = *a;
+        r->tri[r->tris][1] = *b;
+        r->tri[r->tris][2] = *d;
+    }
+    r->tris++;
+}
+static void proj(void *c, const int32_t m[16]) {
+    Rec *r = c;
+    memcpy(r->proj, m, sizeof(r->proj));
+    r->proj_loads++;
+}
+static void model(void *c, const int32_t m[16]) {
+    Rec *r = c;
+    memcpy(r->model, m, sizeof(r->model));
+    r->model_loads++;
+}
+static void cull(void *c, int mode) {
+    Rec *r = c;
+    r->cull = mode;
+    r->cull_calls++;
+}
+static void vp(void *c, int x, int y, int w, int h) {
+    Rec *r = c;
+    r->vp[0] = x, r->vp[1] = y, r->vp[2] = w, r->vp[3] = h;
+    r->vp_calls++;
+}
+static void nop(void *c) { (void)c; }
+
+void rec_init(Rec *r, GeBackend *be) {
+    memset(r, 0, sizeof(*r));
+    memset(be, 0, sizeof(*be));
+    be->ctx = r;
+    be->begin_frame = nop;
+    be->end_frame = nop;
+    be->set_viewport = vp;
+    be->load_projection = proj;
+    be->load_modelview = model;
+    be->set_cull = cull;
+    be->triangle = tri;
+}

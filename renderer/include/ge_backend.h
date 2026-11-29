@@ -1,0 +1,27 @@
+#ifndef GE_BACKEND_H
+#define GE_BACKEND_H
+
+#include <stdint.h>
+
+enum { GE_CULL_NONE = 0, GE_CULL_FRONT = 1, GE_CULL_BACK = 2 };
+
+/* Final vertex handed to a backend: model-space s16 position, texture
+ * coordinates as in the N64 vertex, color after lighting. */
+typedef struct {
+    int16_t x, y, z;
+    int16_t s, t;
+    uint8_t r, g, b, a;
+} GeVtx;
+
+typedef struct GeBackend {
+    void *ctx;
+    void (*begin_frame)(void *ctx);
+    void (*end_frame)(void *ctx);
+    void (*set_viewport)(void *ctx, int x, int y, int w, int h); /* DS pixels, 256x192 */
+    void (*load_projection)(void *ctx, const int32_t m[16]);      /* 20.12, m[i*4+j] = row i, col j */
+    void (*load_modelview)(void *ctx, const int32_t m[16]);       /* 20.12, model scale folded in */
+    void (*set_cull)(void *ctx, int mode);                        /* GE_CULL_* */
+    void (*triangle)(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c);
+} GeBackend;
+
+#endif
