@@ -58,6 +58,7 @@ static void make_key(TexCache *c, const TexDesc *d, TexKey *k) {
     k->w = d->width, k->h = d->height, k->line = d->line_bytes;
     k->fmt = d->fmt, k->siz = d->siz;
     k->cms = d->cms, k->cmt = d->cmt, k->masks = d->masks, k->maskt = d->maskt;
+    k->opaque = d->opaque;
 }
 
 static uint32_t key_hash(const TexKey *k) {
@@ -87,7 +88,7 @@ static void slot_rebuild(TexCache *c) {
 static int same_key(const TexKey *a, const TexKey *b) {
     return a->addr == b->addr && a->tlut_hash == b->tlut_hash && a->w == b->w && a->h == b->h &&
            a->line == b->line && a->fmt == b->fmt && a->siz == b->siz && a->cms == b->cms && a->cmt == b->cmt &&
-           a->masks == b->masks && a->maskt == b->maskt;
+           a->masks == b->masks && a->maskt == b->maskt && a->opaque == b->opaque;
 }
 
 /* Reserve [off, off + bytes) in VRAM, ring order. A texture used this frame in the way makes the search jump
@@ -241,7 +242,8 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     TexPacked p;
     int c0 = 0;
     int paletted = d->fmt == G_IM_FMT_CI && d->tlut && (d->siz == G_IM_SIZ_4b || d->siz == G_IM_SIZ_8b) &&
-                   palette_usable(d, &c0);
+                   (d->opaque || palette_usable(d, &c0));
+    if (d->opaque) c0 = 0;
     uint32_t stage_mark = c->stage_used;
     uint8_t *dst = c->stage + c->stage_used;
     uint16_t *pal = 0;
@@ -278,6 +280,8 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
             log_miss(d, "FAIL dec", c->stage_used);
             return 0;
         }
+        if (d->opaque)
+            for (uint32_t i = 0; i < (uint32_t)d->width * d->height; i++) c->rgba[i * 4 + 3] = 255;
         if (fmt == GE_TEX_RGB5A1 && tex_has_partial_alpha(c->rgba, d->width * d->height)) {
             /* per-texel blending: A3I5 (8 alpha levels, 32 colors) instead of 1-bit alpha */
             static uint8_t idx[TEX_DECODE_MAX_TEXELS];
@@ -383,6 +387,9 @@ const GeTex *tex_cache_put(TexCache *c, const TexKey *k, const uint8_t *data, co
     e->key = *k;
     e->bytes = p->bytes;
     e->pal_bytes = pal ? pal_bytes : 0;
+    /* never shared: its palette changes with every rebuild. A hash left by the entry's previous texture made
+     * that texture, loaded again, reuse this palette (tex_cache_get, pal_find): wrong colors and alpha */
+    e->pal_hash = 0;
     e->last_frame = c->frame;
     e->used = 1;
     e->tex.format = p->format;
