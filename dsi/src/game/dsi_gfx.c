@@ -1,3 +1,4 @@
+#include <string.h>
 /* Game graphics task -> the DS renderer (renderer/src/gfx_nds.c). Replaces the
  * weak PortGfx_RunTask of game/port/src/sched_shim.c. */
 #include "ultra64.h"
@@ -152,6 +153,13 @@ void PortGfx_RunTask(OSTask *task) {
             PortDbgX("  bakes", b[1]);
             PortDbgX("  skip 2-tile", b[2]);
             PortDbgX("  skip budget", b[3]);
+        }
+        {
+            extern unsigned ge_nds_layer_stats[3];
+            PortDbgX(" layer pieces", ge_nds_layer_stats[0] / 60);
+            PortDbgX("  split/clipped", ge_nds_layer_stats[1] / 60);
+            PortDbgX("  culled", ge_nds_layer_stats[2] / 60);
+            memset(ge_nds_layer_stats, 0, sizeof ge_nds_layer_stats);
         }
         PortDbgX(" tex miss", misses);
         {
