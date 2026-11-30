@@ -61,7 +61,7 @@ typedef struct {
     int32_t model[RSP_MTX_DEPTH][16]; /* s15.16 */
     int model_top;
     int model_dirty;
-    int poly_sent;               /* cull | alpha << 2 last given to set_poly */
+    int poly_sent;               /* cull | alpha << 2 | fog << 7 last given to set_poly */
     int proj_layer_sent;         /* depth layer of the projection in the GE (flush_depth); LAYER_NONE = the game's */
     int zseen, zseen_prev, sky_layer, ovl_layer; /* no-z depth layers this frame */
     RspLights lights;
@@ -87,6 +87,9 @@ typedef struct {
     uint32_t cc_memo_in, cc_memo_out, cc_memo_stamp; /* last shade -> combiner result (shade_vtx) */
     int cc_memo_valid; /* an A5I3 texture read for alpha only: bound with the white palette */
     int tex_bound_valid;
+    uint8_t fog_color[4];        /* G_SETFOGCOLOR */
+    int16_t fog_fm, fog_fo;      /* G_MW_FOG: alpha = ndc_z * fm + fo */
+    int fog_sent;                /* the frame's fog went to the backend (first fogged triangle) */
     RspCounters cnt;
 } RspState;
 

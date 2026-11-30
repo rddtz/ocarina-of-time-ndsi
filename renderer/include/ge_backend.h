@@ -31,6 +31,15 @@ typedef struct {
     int16_t z;              /* depth, clip z / w in 1/4096 units (draw-order layer) */
 } GeRect;
 
+/* Depth fog for the frame, DS register layout: depth is 15-bit (ndc_z * 0x4000 + 0x3FFF in z-buffer mode),
+ * table entry i applies at offset + (i + 1) * (0x400 >> shift), density 0..127 (127 = fog color). */
+typedef struct {
+    uint8_t r, g, b, a; /* fog color, 8-bit */
+    uint16_t offset;
+    uint8_t shift;
+    uint8_t table[32];
+} GeFog;
+
 typedef struct GeBackend {
     void *ctx;
     void (*begin_frame)(void *ctx);
@@ -46,6 +55,10 @@ typedef struct GeBackend {
     void (*bind_texture)(void *ctx, const GeTex *t); /* NULL = untextured */
     void (*rect)(void *ctx, const GeRect *r);
     void (*set_clear)(void *ctx, uint8_t r, uint8_t g, uint8_t b); /* optional: screen clear color */
+    /* optional fog: set_fog gives the frame's fog (NULL: none this frame), set_poly_fog the fog flag the
+     * next set_poly latches */
+    void (*set_fog)(void *ctx, const GeFog *f);
+    void (*set_poly_fog)(void *ctx, int on);
 } GeBackend;
 
 #endif
