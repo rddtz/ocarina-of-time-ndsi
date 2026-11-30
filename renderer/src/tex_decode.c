@@ -82,3 +82,18 @@ int tex_decode_rgba8888(const TexDesc *d, uint8_t *out, uint32_t out_texels) {
     }
     return 0;
 }
+
+int tex_decode_ci_indices(const TexDesc *d, uint8_t *out, uint32_t out_texels) {
+    if (d->fmt != G_IM_FMT_CI || !d->addr) return -1;
+    if (d->siz != G_IM_SIZ_4b && d->siz != G_IM_SIZ_8b) return -1;
+    if ((uint32_t)d->width * d->height > out_texels) return -1;
+    int four = d->siz == G_IM_SIZ_4b;
+    for (uint32_t y = 0; y < d->height; y++) {
+        const uint8_t *row = d->addr + y * d->line_bytes;
+        for (uint32_t x = 0; x < d->width; x++) {
+            uint8_t b = tex_byte(row + (four ? x / 2 : x));
+            *out++ = four ? ((x & 1) ? (b & 15) : (b >> 4)) : b;
+        }
+    }
+    return 0;
+}

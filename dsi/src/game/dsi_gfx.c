@@ -13,6 +13,10 @@ void PortGfx_RunTask(OSTask *task) {
         gfx_init();
         sInit = 1;
     }
+    {
+        extern int ge_nds_dump_rects;
+        if (sFrames == 400) ge_nds_dump_rects = 24;
+    }
     gfx_start_frame();
     gfx_run((union Gfx *)task->t.data_ptr);
     gfx_end_frame(); /* waits for VBlank */
@@ -24,5 +28,12 @@ void PortGfx_RunTask(OSTask *task) {
         PortDbgX(" errors", gfx_error_count());
         PortDbgX(" tex miss", misses);
         PortDbgX(" tex fail", fails);
+        {
+            unsigned fd, fp, fv;
+            gfx_tex_fail_detail(&fd, &fp, &fv);
+            PortDbgX("  decode", fd);
+            PortDbgX("  pack", fp);
+            PortDbgX("  vram", fv);
+        }
     }
 }

@@ -10,6 +10,7 @@ void tex_cache_init(TexCache *c, const GeBackend *be) {
     memset(c, 0, sizeof(*c));
     c->be = be;
     c->frame = 1;
+    c->pal_ring = TEX_PAL_FIRST;
 }
 
 void tex_cache_begin_frame(TexCache *c) {
@@ -69,6 +70,40 @@ static TexEntry *free_entry(TexCache *c) {
     return old; /* its VRAM is simply abandoned to the ring */
 }
 
+/* Reserve [off, off + bytes) of palette VRAM; textures owning a palette there are dropped. */
+static int64_t pal_alloc(TexCache *c, uint32_t bytes) {
+    uint32_t off = (c->pal_ring + 15) & ~15u;
+    if (off + bytes > TEX_PAL_BYTES) off = TEX_PAL_FIRST;
+    for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
+        TexEntry *e = &c->e[i];
+        if (e->used && e->pal_bytes && e->tex.pal_off < off + bytes && off < e->tex.pal_off + e->pal_bytes &&
+            e->last_frame == c->frame)
+            return -1;
+    }
+    for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
+        TexEntry *e = &c->e[i];
+        if (e->used && e->pal_bytes && e->tex.pal_off < off + bytes && off < e->tex.pal_off + e->pal_bytes) e->used = 0;
+    }
+    c->pal_ring = off + bytes;
+    return off;
+}
+
+/* A CI texture can use a DS palette format when no entry but index 0 is transparent. */
+static int palette_usable(const TexDesc *d, int *color0_transparent) {
+    int n = d->siz == G_IM_SIZ_4b ? 16 : 256;
+    *color0_transparent = !(d->tlut[0] & 1);
+    for (int i = 1; i < n; i++)
+        if (!(d->tlut[i] & 1)) return 0;
+    return 1;
+}
+
+static uint8_t *stage_take(TexCache *c, uint32_t bytes) {
+    if (c->stage_used + bytes > TEX_STAGE_BYTES) return 0;
+    uint8_t *p = c->stage + c->stage_used;
+    c->stage_used = (c->stage_used + bytes + 3) & ~3u;
+    return p;
+}
+
 const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     TexKey k;
     make_key(d, &k);
@@ -83,23 +118,61 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     c->stats.misses++;
 
     TexPacked p;
-    int fmt = tex_format_for(d->fmt);
+    int c0 = 0;
+    int paletted = d->fmt == G_IM_FMT_CI && d->tlut && (d->siz == G_IM_SIZ_4b || d->siz == G_IM_SIZ_8b) &&
+                   palette_usable(d, &c0);
+    uint32_t stage_mark = c->stage_used;
     uint8_t *dst = c->stage + c->stage_used;
-    if (tex_decode_rgba8888(d, c->rgba, TEX_DECODE_MAX_TEXELS) ||
-        tex_pack(c->rgba, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p)) {
-        c->stats.fails++;
-        return 0;
+    uint16_t *pal = 0;
+    uint32_t pal_bytes = 0;
+    if (paletted) {
+        int fmt = d->siz == G_IM_SIZ_4b ? GE_TEX_PAL16 : GE_TEX_PAL256;
+        if (tex_decode_ci_indices(d, c->rgba, TEX_DECODE_MAX_TEXELS * 4)) {
+            c->stats.fails++, c->stats.fail_decode++;
+            return 0;
+        }
+        if (tex_pack_indices(c->rgba, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p)) {
+            c->stats.fails++, c->stats.fail_pack++;
+            return 0;
+        }
+        c->stage_used = (c->stage_used + p.bytes + 3) & ~3u;
+        pal_bytes = (d->siz == G_IM_SIZ_4b ? 16u : 256u) * 2u;
+        pal = (uint16_t *)stage_take(c, pal_bytes);
+        if (!pal) {
+            c->stage_used = stage_mark;
+            c->stats.fails++, c->stats.fail_pack++;
+            return 0;
+        }
+        for (uint32_t i = 0; i < pal_bytes / 2; i++) { /* N64 RGBA5551 -> DS BGR555 */
+            uint16_t n = d->tlut[i];
+            pal[i] = (uint16_t)(((n >> 11) & 31) | (((n >> 6) & 31) << 5) | (((n >> 1) & 31) << 10));
+        }
+    } else {
+        int fmt = tex_format_for(d->fmt);
+        if (tex_decode_rgba8888(d, c->rgba, TEX_DECODE_MAX_TEXELS)) {
+            c->stats.fails++, c->stats.fail_decode++;
+            return 0;
+        }
+        if (tex_pack(c->rgba, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p)) {
+            c->stats.fails++, c->stats.fail_pack++;
+            return 0;
+        }
+        c->stage_used = (c->stage_used + p.bytes + 3) & ~3u;
     }
+
     TexEntry *e = free_entry(c);
     int64_t off = e ? vram_alloc(c, p.bytes) : -1;
-    if (off < 0) {
-        c->stats.fails++;
+    int64_t poff = 0;
+    if (off >= 0 && pal) poff = pal_alloc(c, pal_bytes);
+    if (off < 0 || poff < 0) {
+        c->stage_used = stage_mark;
+        c->stats.fails++, c->stats.fail_vram++;
         return 0;
     }
-    c->stage_used = (c->stage_used + p.bytes + 3) & ~3u;
 
     e->key = k;
     e->bytes = p.bytes;
+    e->pal_bytes = pal ? pal_bytes : 0;
     e->last_frame = c->frame;
     e->used = 1;
     e->tex.vram_off = (uint32_t)off;
@@ -110,7 +183,10 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     e->tex.repeat_t = !(d->cmt & G_TX_CLAMP) && d->maskt;
     e->tex.mirror_s = (d->cms & G_TX_MIRROR) && d->masks;
     e->tex.mirror_t = (d->cmt & G_TX_MIRROR) && d->maskt;
+    e->tex.color0_transparent = pal ? (uint8_t)c0 : 0;
+    e->tex.pal_off = pal ? (uint32_t)poff : 0;
     c->be->tex_upload(c->be->ctx, e->tex.vram_off, dst, p.bytes);
+    if (pal && c->be->pal_upload) c->be->pal_upload(c->be->ctx, e->tex.pal_off, pal, pal_bytes);
     c->stats.uploads++;
     return &e->tex;
 }

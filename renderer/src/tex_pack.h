@@ -4,7 +4,7 @@
 #include <stdint.h>
 
 /* DS TEXIMAGE_PARAM format codes. */
-enum { GE_TEX_NONE = 0, GE_TEX_A5I3 = 6, GE_TEX_RGB5A1 = 7 };
+enum { GE_TEX_NONE = 0, GE_TEX_PAL16 = 3, GE_TEX_PAL256 = 4, GE_TEX_A5I3 = 6, GE_TEX_RGB5A1 = 7 };
 
 typedef struct {
     uint8_t format;
@@ -18,5 +18,9 @@ int tex_format_for(uint8_t n64_fmt);
 /* RGBA8888 w x h -> DS texture padded to powers of two (min 8, max 1024) with transparent texels.
  * 0 ok, -1 too big for cap or for the DS. */
 int tex_pack(const uint8_t *rgba, int w, int h, int format, uint8_t *out, uint32_t cap, TexPacked *info);
+
+/* Palette indices (one byte per texel) -> GE_TEX_PAL16 (4 bpp, low nibble = left texel) or GE_TEX_PAL256,
+ * padded like tex_pack. 0 ok, -1 too big. */
+int tex_pack_indices(const uint8_t *idx, int w, int h, int format, uint8_t *out, uint32_t cap, TexPacked *info);
 
 #endif

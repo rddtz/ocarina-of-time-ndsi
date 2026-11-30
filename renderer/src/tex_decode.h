@@ -18,6 +18,8 @@ typedef struct {
 /* Writes width*height RGBA8888 texels, row-major. 0 ok, -1 unsupported or too big. */
 extern int tex_swap64;          /* read N64 bytes at address ^ 7 (u64-swapped asset data) */
 uint8_t tex_byte(const uint8_t *p);
+/* CI4/CI8 -> one palette index per texel, row-major. 0 ok */
+int tex_decode_ci_indices(const TexDesc *d, uint8_t *out, uint32_t out_texels);
 int tex_decode_rgba8888(const TexDesc *d, uint8_t *out, uint32_t out_texels);
 
 #endif

@@ -6,6 +6,7 @@
  * This file sees libnds only, never gbi.h (their u32 typedefs differ).
  */
 #include <nds.h>
+#include <stdio.h>
 #include "ge_nds.h"
 
 #define QUEUE_MAX 256
@@ -18,6 +19,11 @@ static struct {
     const void *data;
 } sQueue[QUEUE_MAX];
 static int sQueued, sQueueDropped;
+static struct {
+    uint32_t off, bytes;
+    const void *data;
+} sPalQueue[QUEUE_MAX];
+static int sPalQueued;
 
 static u32 poly_fmt(int mode, int alpha) {
     u32 cull = mode == GE_CULL_BACK ? POLY_CULL_BACK : mode == GE_CULL_FRONT ? POLY_CULL_FRONT : POLY_CULL_NONE;
@@ -44,6 +50,15 @@ void ge_nds_init(void) {
 }
 
 void ge_nds_tex_sync(void) {
+    if (sPalQueued) {
+        vramSetBankE(VRAM_E_LCD);
+        for (int i = 0; i < sPalQueued; i++) {
+            DC_FlushRange(sPalQueue[i].data, sPalQueue[i].bytes);
+            dmaCopyWords(3, sPalQueue[i].data, (u8 *)VRAM_E + sPalQueue[i].off, sPalQueue[i].bytes);
+        }
+        vramSetBankE(VRAM_E_TEX_PALETTE);
+        sPalQueued = 0;
+    }
     if (!sQueued) return;
     vramSetBankA(VRAM_A_LCD);
     vramSetBankB(VRAM_B_LCD);
@@ -129,6 +144,18 @@ static void tex_upload(void *ctx, uint32_t vram_off, const void *data, uint32_t 
     sQueued++;
 }
 
+static void pal_upload(void *ctx, uint32_t pal_off, const void *data, uint32_t bytes) {
+    (void)ctx;
+    if (sPalQueued == QUEUE_MAX) {
+        sQueueDropped++;
+        return;
+    }
+    sPalQueue[sPalQueued].off = pal_off;
+    sPalQueue[sPalQueued].data = data;
+    sPalQueue[sPalQueued].bytes = bytes;
+    sPalQueued++;
+}
+
 static void bind_texture(void *ctx, const GeTex *t) {
     (void)ctx;
     if (!t) {
@@ -140,15 +167,27 @@ static void bind_texture(void *ctx, const GeTex *t) {
         if (t->repeat_t) f |= GL_TEXTURE_WRAP_T;
         if (t->mirror_s) f |= GL_TEXTURE_FLIP_S | GL_TEXTURE_WRAP_S;
         if (t->mirror_t) f |= GL_TEXTURE_FLIP_T | GL_TEXTURE_WRAP_T;
+        if (t->color0_transparent) f |= GL_TEXTURE_COLOR0_TRANSPARENT;
         GFX_TEX_FORMAT = f;
-        GFX_PAL_FORMAT = 0;
+        GFX_PAL_FORMAT = t->pal_off >> 4;
     }
     glBegin(GL_TRIANGLES);
 }
 
+/* debug: log the rects of one frame (DSi game build provides dsi_log) */
+extern void dsi_log(const char *s) __attribute__((weak));
+int ge_nds_dump_rects;
+
 /* Screen quad in NDC with identity matrices over the full screen. */
 static void rect(void *ctx, const GeRect *r) {
     (void)ctx;
+    if (ge_nds_dump_rects > 0 && dsi_log) {
+        char b[96];
+        ge_nds_dump_rects--;
+        siprintf(b, "rect %d,%d-%d,%d c%02x%02x%02x a%d s%d,%d", r->x0, r->y0, r->x1, r->y1, r->r, r->g, r->b, r->a,
+                 r->s[3], r->t[3]);
+        dsi_log(b);
+    }
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
     glLoadIdentity();
@@ -196,6 +235,7 @@ static const GeBackend sBackend = {
     .set_poly = set_poly,
     .triangle = triangle,
     .tex_upload = tex_upload,
+    .pal_upload = pal_upload,
     .bind_texture = bind_texture,
     .rect = rect,
     .set_clear = set_clear,

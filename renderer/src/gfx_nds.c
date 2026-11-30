@@ -43,6 +43,12 @@ unsigned gfx_error_count(void) {
     return sRsp.cnt.bad_addr + sRsp.cnt.tris_oob + sRsp.cnt.unknown_ops;
 }
 
+void gfx_tex_fail_detail(unsigned *decode, unsigned *pack, unsigned *vram) {
+    *decode = sTex.stats.fail_decode;
+    *pack = sTex.stats.fail_pack;
+    *vram = sTex.stats.fail_vram;
+}
+
 void gfx_tex_stats(unsigned *hits, unsigned *misses, unsigned *fails) {
     *hits = sTex.stats.hits;
     *misses = sTex.stats.misses;

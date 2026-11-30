@@ -8,6 +8,8 @@
 #define TEX_VRAM_BYTES (256u * 1024u)  /* VRAM banks A+B */
 #define TEX_CACHE_ENTRIES 512
 #define TEX_STAGE_BYTES (128u * 1024u) /* packed data waiting for the VBlank copy */
+#define TEX_PAL_BYTES (64u * 1024u)    /* palette VRAM (bank E) */
+#define TEX_PAL_FIRST 64u              /* 0..63: the fixed A5I3 gray palette */
 
 typedef struct {
     const uint8_t *addr;
@@ -20,18 +22,21 @@ typedef struct {
     TexKey key;
     GeTex tex;
     uint32_t bytes;
+    uint32_t pal_bytes; /* 0: no palette of its own */
     uint32_t last_frame;
     uint8_t used;
 } TexEntry;
 
 typedef struct {
     uint32_t hits, misses, uploads, fails;
+    uint32_t fail_decode, fail_pack, fail_vram; /* breakdown of fails */
 } TexCacheStats;
 
 typedef struct TexCache {
     const GeBackend *be;
     TexEntry e[TEX_CACHE_ENTRIES];
     uint32_t ring;       /* next VRAM offset */
+    uint32_t pal_ring;   /* next palette VRAM offset */
     uint32_t frame;
     uint32_t stage_used;
     TexCacheStats stats;

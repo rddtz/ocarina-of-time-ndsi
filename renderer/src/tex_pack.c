@@ -42,3 +42,26 @@ int tex_pack(const uint8_t *rgba, int w, int h, int format, uint8_t *out, uint32
     info->bytes = bytes;
     return 0;
 }
+
+int tex_pack_indices(const uint8_t *idx, int w, int h, int format, uint8_t *out, uint32_t cap, TexPacked *info) {
+    if (w <= 0 || h <= 0 || w > 1024 || h > 1024) return -1;
+    int lw = log_size(w), lh = log_size(h);
+    int pw = 8 << lw, ph = 8 << lh;
+    uint32_t bytes = format == GE_TEX_PAL16 ? (uint32_t)pw * ph / 2 : (uint32_t)pw * ph;
+    if (bytes > cap) return -1;
+    memset(out, 0, bytes);
+    for (int y = 0; y < h; y++) {
+        const uint8_t *s = idx + (uint32_t)y * w;
+        if (format == GE_TEX_PAL16) {
+            uint8_t *d = out + (uint32_t)y * pw / 2;
+            for (int x = 0; x < w; x++) d[x / 2] |= (uint8_t)((s[x] & 15) << ((x & 1) * 4));
+        } else {
+            memcpy(out + (uint32_t)y * pw, s, (size_t)w);
+        }
+    }
+    info->format = (uint8_t)format;
+    info->log_w = (uint8_t)lw;
+    info->log_h = (uint8_t)lh;
+    info->bytes = bytes;
+    return 0;
+}
