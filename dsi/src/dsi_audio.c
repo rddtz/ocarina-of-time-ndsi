@@ -1,15 +1,15 @@
 /* Audio output: the game's audio driver and its microcode (game/port/src/audio_microcode.c) run on the ARM9
  * once per retrace, like the N64 audio thread; each finished AI buffer (s16 stereo, 32 kHz) is split into two
  * looping PCM16 sound channels (0 = left, 1 = right) used as a ring. The play position is derived from timer 0:
- * one sample every 1048 bus cycles (sound timer 524 at half the bus clock), one timer tick every 1024. */
+ * one sample every 2 * soundTimerFromHz(RATE) bus cycles, one timer tick every 1024. */
 #include <nds.h>
 #include <calico/nds/arm9/sound.h>
 #include <string.h>
 #include <stdlib.h>
 
-#define RATE 32000
-#define RING 4096 /* samples per channel, 128 ms */
-#define LEAD 256  /* samples kept between the play position and fresh writes after an underrun */
+#define RATE 16000 /* game/src/audio/internal/heap.c halves the N64 rate on DSi */
+#define RING 4096 /* samples per channel, 256 ms */
+#define LEAD 128  /* samples kept between the play position and fresh writes after an underrun */
 
 extern u64 dsi_ticks(void);
 extern void PortAudio_RunTask(void *task);
@@ -32,7 +32,7 @@ void Port3ds_ScanBetweenUpdates(void) {}
 
 static u32 played(void) {
     if (!sStarted) return 0;
-    return (u32)((dsi_ticks() - sStartTick) * 1024u / 1048u);
+    return (u32)((dsi_ticks() - sStartTick) * 1024u / (2u * soundTimerFromHz(RATE)));
 }
 
 static void start(void) {
@@ -90,12 +90,15 @@ void Port3ds_AudioSubmitAi(const s16 *stereo, int nframes) {
         }
     }
     sWritten += (u32)nframes;
-    if (!sStarted && sWritten >= 1024) start(); /* begin once a few frames are queued */
+    if (!sStarted && sWritten >= 512) start(); /* begin once a few frames are queued */
 }
 
-/* samples queued and not yet played (osAiGetLength / 4) */
+/* Samples queued and not yet played (osAiGetLength / 4), minus a margin: the engine keeps about one frame
+ * queued, enough on the N64 where audio runs every retrace; here pumps come in bursts after each game
+ * update (3-6 retraces apart), so it is told less is queued and keeps MARGIN more. */
+#define MARGIN 1600 /* 100 ms */
 int Port3ds_AudioQueuedFrames(void) {
-    if (!sStarted) return (int)sWritten;
-    s32 q = (s32)(sWritten - played());
+    s32 q = sStarted ? (s32)(sWritten - played()) : (s32)sWritten;
+    q -= MARGIN;
     return q > 0 ? q : 0;
 }
