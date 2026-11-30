@@ -5,6 +5,7 @@
 
 /* GeBackend drawing on the DS geometry engine through libnds. */
 const GeBackend *ge_nds_backend(void);
+extern int ge_nds_vram_banks; /* set to 4 before ge_nds_init for 512K of textures (banks A-D) */
 /* VRAM banks and the A5I3 palette; call once after glInit */
 void ge_nds_init(void);
 /* Copies queued texture uploads to VRAM; call right after VBlank (end_frame does). */

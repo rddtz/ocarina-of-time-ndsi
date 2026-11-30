@@ -34,9 +34,28 @@ static void load4x4(const int32_t m[16]) {
     for (int i = 0; i < 16; i++) MATRIX_LOAD4x4 = m[i];
 }
 
-void ge_nds_init(void) {
+int ge_nds_vram_banks = 2; /* 2: A+B (256K), 4: A-D (512K; the sub screen must not use C) */
+
+static void map_texture_banks(void) {
     vramSetBankA(VRAM_A_TEXTURE_SLOT0);
     vramSetBankB(VRAM_B_TEXTURE_SLOT1);
+    if (ge_nds_vram_banks == 4) {
+        vramSetBankC(VRAM_C_TEXTURE_SLOT2);
+        vramSetBankD(VRAM_D_TEXTURE_SLOT3);
+    }
+}
+
+static void map_lcd_banks(void) {
+    vramSetBankA(VRAM_A_LCD);
+    vramSetBankB(VRAM_B_LCD);
+    if (ge_nds_vram_banks == 4) {
+        vramSetBankC(VRAM_C_LCD);
+        vramSetBankD(VRAM_D_LCD);
+    }
+}
+
+void ge_nds_init(void) {
+    map_texture_banks();
     /* A5I3 palette: 8 grays at palette offset 0 */
     vramSetBankE(VRAM_E_LCD);
     for (int i = 0; i < 8; i++) {
@@ -60,14 +79,12 @@ void ge_nds_tex_sync(void) {
         sPalQueued = 0;
     }
     if (!sQueued) return;
-    vramSetBankA(VRAM_A_LCD);
-    vramSetBankB(VRAM_B_LCD);
+    map_lcd_banks();
     for (int i = 0; i < sQueued; i++) {
         DC_FlushRange(sQueue[i].data, sQueue[i].bytes);
         dmaCopyWords(3, sQueue[i].data, (u8 *)VRAM_A + sQueue[i].off, sQueue[i].bytes);
     }
-    vramSetBankA(VRAM_A_TEXTURE_SLOT0);
-    vramSetBankB(VRAM_B_TEXTURE_SLOT1);
+    map_texture_banks();
     sQueued = 0;
 }
 

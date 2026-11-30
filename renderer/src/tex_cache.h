@@ -5,7 +5,7 @@
 #include "ge_backend.h"
 #include "tex_decode.h"
 
-#define TEX_VRAM_BYTES (256u * 1024u)  /* VRAM banks A+B */
+#define TEX_VRAM_BYTES (256u * 1024u)  /* default: VRAM banks A+B; vram_bytes may be raised to 512K (A-D) */
 #define TEX_CACHE_ENTRIES 512
 #define TEX_STAGE_BYTES (128u * 1024u) /* packed data waiting for the VBlank copy */
 #define TEX_PAL_BYTES (64u * 1024u)    /* palette VRAM (bank E) */
@@ -37,6 +37,7 @@ typedef struct TexCache {
     TexEntry e[TEX_CACHE_ENTRIES];
     uint32_t ring;       /* next VRAM offset */
     uint32_t pal_ring;   /* next palette VRAM offset */
+    uint32_t vram_bytes; /* texture VRAM size in use */
     uint32_t frame;
     uint32_t stage_used;
     TexCacheStats stats;

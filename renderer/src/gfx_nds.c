@@ -14,6 +14,7 @@ void gfx_init(void) {
     ge_nds_init();
     rsp_init(&sRsp, ge_nds_backend(), rsp_resolve_dsi);
     tex_cache_init(&sTex, ge_nds_backend());
+    sTex.vram_bytes = (uint32_t)ge_nds_vram_banks * 128u * 1024u;
     rsp_set_tex_cache(&sRsp, &sTex);
 }
 

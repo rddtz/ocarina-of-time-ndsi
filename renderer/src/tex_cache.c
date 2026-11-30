@@ -11,6 +11,7 @@ void tex_cache_init(TexCache *c, const GeBackend *be) {
     c->be = be;
     c->frame = 1;
     c->pal_ring = TEX_PAL_FIRST;
+    c->vram_bytes = TEX_VRAM_BYTES;
 }
 
 void tex_cache_begin_frame(TexCache *c) {
@@ -43,9 +44,9 @@ static int same_key(const TexKey *a, const TexKey *b) {
 
 /* Reserve [off, off + bytes) in VRAM. -1 if a texture used this frame is in the way. */
 static int64_t vram_alloc(TexCache *c, uint32_t bytes) {
-    if (bytes > TEX_VRAM_BYTES) return -1;
+    if (bytes > c->vram_bytes) return -1;
     uint32_t off = c->ring;
-    if (off + bytes > TEX_VRAM_BYTES) off = 0;
+    if (off + bytes > c->vram_bytes) off = 0;
     for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
         TexEntry *e = &c->e[i];
         if (e->used && e->tex.vram_off < off + bytes && off < e->tex.vram_off + e->bytes &&

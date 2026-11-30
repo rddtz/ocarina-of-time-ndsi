@@ -40,7 +40,10 @@ int main(void) {
     glClearPolyID(63);
     glClearDepth(0x7FFF);
     glViewport(0, 0, 255, 191);
-    consoleDemoInit();
+    /* bottom screen console in bank H, so banks A-D (512K) can hold textures */
+    videoSetModeSub(MODE_0_2D);
+    vramSetBankH(VRAM_H_SUB_BG);
+    consoleInit(NULL, 0, BgType_Text4bpp, BgSize_T_256x256, 15, 0, false, true);
     defaultExceptionHandler(); /* a crash shows its registers instead of hanging silently */
     dsi_stderr_init(stderr);
     say("OoT DSi booting");
@@ -61,6 +64,10 @@ int main(void) {
     if (!rom) halt("missing /oot/oot_dsi.vrom on the SD card");
     say(rom);
     PortDma_Init(rom);
+    {
+        extern int ge_nds_vram_banks;
+        ge_nds_vram_banks = 4;
+    }
     Locale_Init();
     gViConfigModeType = 0;
     say("Main()");
