@@ -44,6 +44,14 @@ unsigned gfx_error_count(void) {
     return sRsp.cnt.bad_addr + sRsp.cnt.tris_oob + sRsp.cnt.unknown_ops;
 }
 
+/* debug: out = bad_addr, tris_oob, unknown_ops, first unknown opcode (0x100 = none), entry fails, palette fails */
+void gfx_dbg_detail(unsigned out[6]) {
+    out[0] = sRsp.cnt.bad_addr, out[1] = sRsp.cnt.tris_oob, out[2] = sRsp.cnt.unknown_ops, out[3] = 0x100;
+    for (int i = 0; i < 256; i++)
+        if (sRsp.cnt.unknown_seen[i >> 3] & (1u << (i & 7))) { out[3] = (unsigned)i; break; }
+    out[4] = sTex.stats.fail_entry, out[5] = sTex.stats.fail_pal;
+}
+
 void gfx_tex_fail_detail(unsigned *decode, unsigned *pack, unsigned *vram) {
     *decode = sTex.stats.fail_decode;
     *pack = sTex.stats.fail_pack;

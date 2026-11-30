@@ -25,6 +25,7 @@ typedef struct {
     GeTex tex;
     uint32_t bytes;
     uint32_t pal_bytes; /* 0: no palette of its own */
+    uint32_t pal_hash; /* palette content hash: identical palettes share one VRAM slot */
     uint32_t last_frame;
     uint8_t used;
 } TexEntry;
@@ -32,6 +33,7 @@ typedef struct {
 typedef struct {
     uint32_t hits, misses, uploads, fails;
     uint32_t fail_decode, fail_pack, fail_vram; /* breakdown of fails */
+    uint32_t fail_entry, fail_pal;              /* of fail_vram: no cache entry free / no palette room */
 } TexCacheStats;
 
 typedef struct TexCache {

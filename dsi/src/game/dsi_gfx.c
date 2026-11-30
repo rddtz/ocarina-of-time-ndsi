@@ -126,6 +126,17 @@ void PortGfx_RunTask(OSTask *task) {
             }
         }
         PortDbgX(" errors", gfx_error_count());
+        {
+            extern void gfx_dbg_detail(unsigned out[6]);
+            unsigned d[6];
+            gfx_dbg_detail(d);
+            PortDbgX("  bad addr", d[0]);
+            PortDbgX("  tri oob", d[1]);
+            PortDbgX("  unk ops", d[2]);
+            PortDbgX("  first unk op", d[3]);
+            PortDbgX("  vram: no entry", d[4]);
+            PortDbgX("  vram: no pal", d[5]);
+        }
         PortDbgX(" tex miss", misses);
         {
             extern int gCurrentRegion;

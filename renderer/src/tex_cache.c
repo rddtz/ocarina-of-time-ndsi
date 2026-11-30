@@ -153,6 +153,23 @@ static int64_t pal_alloc_keep(TexCache *c, uint32_t bytes, uint32_t keep_from) {
     return off;
 }
 
+/* Palettes are shared: many CI textures of a scene use the same TLUT, and one VRAM copy per texture
+ * filled the 64 KB of palette VRAM (missing textures in the intro cutscenes). */
+static uint32_t pal_content_hash(const uint16_t *pal, uint32_t bytes) {
+    uint32_t h = 2166136261u;
+    for (uint32_t i = 0; i < bytes / 2; i++) h = (h ^ pal[i]) * 16777619u;
+    return h | 1;
+}
+
+/* a live texture whose palette has this content (its VRAM copy can be reused, no upload) */
+static const TexEntry *pal_find(const TexCache *c, uint32_t hash, uint32_t bytes) {
+    for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
+        const TexEntry *e = &c->e[i];
+        if (e->used && e->pal_bytes == bytes && e->pal_hash == hash) return e;
+    }
+    return 0;
+}
+
 static int64_t pal_alloc(TexCache *c, uint32_t bytes) {
     int64_t off = pal_alloc_keep(c, bytes, c->frame - 1);
     return off >= 0 ? off : pal_alloc_keep(c, bytes, c->frame);
@@ -279,10 +296,15 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     TexEntry *e = free_entry(c);
     int64_t off = e ? vram_alloc(c, p.bytes) : -1;
     int64_t poff = 0;
-    if (off >= 0 && pal) poff = pal_alloc(c, pal_bytes);
+    uint32_t phash = pal ? pal_content_hash(pal, pal_bytes) : 0;
+    const TexEntry *share = (off >= 0 && pal) ? pal_find(c, phash, pal_bytes) : 0;
+    if (share) poff = share->tex.pal_off;
+    else if (off >= 0 && pal) poff = pal_alloc(c, pal_bytes);
     if (off < 0 || poff < 0) {
         c->stage_used = stage_mark;
         c->stats.fails++, c->stats.fail_vram++;
+        if (!e) c->stats.fail_entry++;
+        else if (off >= 0) c->stats.fail_pal++;
         log_miss(d, "FAIL vram", c->stage_used);
         return 0;
     }
@@ -290,6 +312,7 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     e->key = k;
     e->bytes = p.bytes;
     e->pal_bytes = pal ? pal_bytes : 0;
+    e->pal_hash = phash;
     e->last_frame = c->frame;
     e->used = 1;
     e->tex.vram_off = (uint32_t)off;
@@ -305,7 +328,7 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     if (++c->inserts > TEX_HASH_SLOTS / 2 - TEX_CACHE_ENTRIES) slot_rebuild(c);
     else slot_insert(c, h, (int)(e - c->e));
     c->be->tex_upload(c->be->ctx, e->tex.vram_off, dst, p.bytes);
-    if (pal && c->be->pal_upload) c->be->pal_upload(c->be->ctx, e->tex.pal_off, pal, pal_bytes);
+    if (pal && !share && c->be->pal_upload) c->be->pal_upload(c->be->ctx, e->tex.pal_off, pal, pal_bytes);
     c->stats.uploads++;
     return &e->tex;
 }
@@ -336,6 +359,8 @@ const GeTex *tex_cache_put(TexCache *c, const TexKey *k, const uint8_t *data, co
         if (off >= 0 && pal) poff = pal_alloc(c, pal_bytes);
         if (off < 0 || poff < 0) {
             c->stats.fails++, c->stats.fail_vram++;
+            if (!e) c->stats.fail_entry++;
+            else if (off >= 0) c->stats.fail_pal++;
             return 0;
         }
         e->tex.vram_off = (uint32_t)off;
