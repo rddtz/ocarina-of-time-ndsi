@@ -40,6 +40,7 @@ typedef struct GeBackend {
     void (*tex_upload)(void *ctx, uint32_t vram_off, const void *data, uint32_t bytes);
     void (*bind_texture)(void *ctx, const GeTex *t); /* NULL = untextured */
     void (*rect)(void *ctx, const GeRect *r);
+    void (*set_clear)(void *ctx, uint8_t r, uint8_t g, uint8_t b); /* optional: screen clear color */
 } GeBackend;
 
 #endif

@@ -181,6 +181,11 @@ static void rect(void *ctx, const GeRect *r) {
     glBegin(GL_TRIANGLES);
 }
 
+static void set_clear(void *ctx, uint8_t r, uint8_t g, uint8_t b) {
+    (void)ctx;
+    glClearColor(r >> 3, g >> 3, b >> 3, 31); /* applies from the next frame */
+}
+
 static const GeBackend sBackend = {
     .ctx = 0,
     .begin_frame = begin_frame,
@@ -193,6 +198,7 @@ static const GeBackend sBackend = {
     .tex_upload = tex_upload,
     .bind_texture = bind_texture,
     .rect = rect,
+    .set_clear = set_clear,
 };
 
 const GeBackend *ge_nds_backend(void) {

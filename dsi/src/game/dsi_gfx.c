@@ -3,8 +3,12 @@
 #include "ultra64.h"
 #include "gfx_nds.h"
 
+extern void PortDbgX(const char *label, unsigned val);
+extern void PortDbg(const char *s);
+
 void PortGfx_RunTask(OSTask *task) {
     static int sInit;
+    static unsigned sFrames;
     if (!sInit) {
         gfx_init();
         sInit = 1;
@@ -12,4 +16,13 @@ void PortGfx_RunTask(OSTask *task) {
     gfx_start_frame();
     gfx_run((union Gfx *)task->t.data_ptr);
     gfx_end_frame(); /* waits for VBlank */
+    if ((++sFrames % 60) == 1) {
+        unsigned hits, misses, fails;
+        gfx_tex_stats(&hits, &misses, &fails);
+        PortDbgX("gfx frame", sFrames);
+        PortDbgX(" tris", gfx_tri_count());
+        PortDbgX(" errors", gfx_error_count());
+        PortDbgX(" tex miss", misses);
+        PortDbgX(" tex fail", fails);
+    }
 }

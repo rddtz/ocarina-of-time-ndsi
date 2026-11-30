@@ -63,6 +63,7 @@ typedef struct {
     uint8_t prim[4], env[4], fill[4], prim_lod;
     uint64_t combine;            /* G_SETCOMBINE: (w0 & 0xFFFFFF) << 32 | w1 */
     int tex_dirty;
+    uint32_t cimg, zimg;         /* G_SETCIMG / G_SETZIMG addresses as given */
     struct TexCache *tcache;     /* NULL: no textures, no combiner (M1a) */
     const GeTex *tex_bound;
     int tex_bound_valid;

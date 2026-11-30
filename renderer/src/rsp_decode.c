@@ -217,6 +217,12 @@ static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip
     uint32_t cyc = cycle_type(st);
     if (cyc == G_CYC_COPY || cyc == G_CYC_FILL) lrx += 4, lry += 4; /* inclusive lower-right */
     if (lrx <= ulx || lry <= uly) return;
+    if (st->cimg && st->cimg == st->zimg) return; /* z-buffer clear: the GE clears depth itself */
+    /* a fill over the whole screen is the frame clear: drawn as a quad it would hide the 3D behind it */
+    if (cyc == G_CYC_FILL && ulx == 0 && uly == 0 && lrx >= 320 * 4 && lry >= 240 * 4) {
+        if (st->be->set_clear) st->be->set_clear(st->be->ctx, st->fill[0], st->fill[1], st->fill[2]);
+        return;
+    }
 
     GeRect r;
     memset(&r, 0, sizeof(r));
@@ -410,6 +416,12 @@ static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
             st->fill[3] = (c & 1) ? 255 : 0;
             return 1;
         }
+        case G_SETCIMG:
+            st->cimg = w1;
+            return 1;
+        case G_SETZIMG:
+            st->zimg = w1;
+            return 1;
         case G_SETCOMBINE:
             st->combine = ((uint64_t)(w0 & 0xFFFFFF) << 32) | w1;
             break;
