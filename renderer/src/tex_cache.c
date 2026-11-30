@@ -67,16 +67,27 @@ static int same_key(const TexKey *a, const TexKey *b) {
            a->masks == b->masks && a->maskt == b->maskt;
 }
 
-/* Reserve [off, off + bytes) in VRAM. -1 if a texture used this frame is in the way. */
+/* Reserve [off, off + bytes) in VRAM, ring order. A texture used this frame in the way makes the search jump
+ * past it; -1 when a whole lap finds no room. What overlaps the reserved range is evicted. */
 static int64_t vram_alloc(TexCache *c, uint32_t bytes) {
     if (bytes > c->vram_bytes) return -1;
-    uint32_t off = c->ring;
-    if (off + bytes > c->vram_bytes) off = 0;
-    for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
-        TexEntry *e = &c->e[i];
-        if (e->used && e->tex.vram_off < off + bytes && off < e->tex.vram_off + e->bytes &&
-            e->last_frame == c->frame)
-            return -1;
+    uint32_t off = c->ring, travelled = 0;
+    for (;;) {
+        if (off + bytes > c->vram_bytes) {
+            travelled += c->vram_bytes - off;
+            off = 0;
+        }
+        if (travelled > c->vram_bytes) return -1;
+        const TexEntry *block = 0;
+        for (int i = 0; i < TEX_CACHE_ENTRIES && !block; i++) {
+            const TexEntry *e = &c->e[i];
+            if (e->used && e->last_frame == c->frame && e->tex.vram_off < off + bytes && off < e->tex.vram_off + e->bytes)
+                block = e;
+        }
+        if (!block) break;
+        uint32_t next = (block->tex.vram_off + block->bytes + 7) & ~7u;
+        travelled += next - off;
+        off = next;
     }
     for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
         TexEntry *e = &c->e[i];
@@ -96,15 +107,27 @@ static TexEntry *free_entry(TexCache *c) {
     return old; /* its VRAM is simply abandoned to the ring */
 }
 
-/* Reserve [off, off + bytes) of palette VRAM; textures owning a palette there are dropped. */
+/* Reserve [off, off + bytes) of palette VRAM like vram_alloc; textures owning a palette there are dropped. */
 static int64_t pal_alloc(TexCache *c, uint32_t bytes) {
-    uint32_t off = (c->pal_ring + 15) & ~15u;
-    if (off + bytes > TEX_PAL_BYTES) off = TEX_PAL_FIRST;
-    for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
-        TexEntry *e = &c->e[i];
-        if (e->used && e->pal_bytes && e->tex.pal_off < off + bytes && off < e->tex.pal_off + e->pal_bytes &&
-            e->last_frame == c->frame)
-            return -1;
+    const uint32_t span = TEX_PAL_BYTES - TEX_PAL_FIRST;
+    uint32_t off = (c->pal_ring + 15) & ~15u, travelled = 0;
+    for (;;) {
+        if (off + bytes > TEX_PAL_BYTES) {
+            travelled += TEX_PAL_BYTES - off;
+            off = TEX_PAL_FIRST;
+        }
+        if (travelled > span) return -1;
+        const TexEntry *block = 0;
+        for (int i = 0; i < TEX_CACHE_ENTRIES && !block; i++) {
+            const TexEntry *e = &c->e[i];
+            if (e->used && e->pal_bytes && e->last_frame == c->frame && e->tex.pal_off < off + bytes &&
+                off < e->tex.pal_off + e->pal_bytes)
+                block = e;
+        }
+        if (!block) break;
+        uint32_t next = (block->tex.pal_off + block->pal_bytes + 15) & ~15u;
+        travelled += next - off;
+        off = next;
     }
     for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
         TexEntry *e = &c->e[i];
