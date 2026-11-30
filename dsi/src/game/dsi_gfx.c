@@ -76,7 +76,10 @@ void PortGfx_RunTask(OSTask *task) {
     #ifndef DSI_MISS_DUMP
 #define DSI_MISS_DUMP 0x7fffffff
 #endif
-    if ((++sFrames % 60) == 1 && !(DSI_RECT_DUMP && sFrames >= DSI_RECT_DUMP) && sFrames < DSI_MISS_DUMP) {
+#ifndef DSI_QUIET /* 1: no stats screen, the bottom screen keeps debug logs */
+#define DSI_QUIET 0
+#endif
+    if ((++sFrames % 60) == 1 && !DSI_QUIET && !(DSI_RECT_DUMP && sFrames >= DSI_RECT_DUMP) && sFrames < DSI_MISS_DUMP) {
         unsigned hits, misses, fails;
         gfx_tex_stats(&hits, &misses, &fails);
         static unsigned sLastVbl;
@@ -140,6 +143,15 @@ void PortGfx_RunTask(OSTask *task) {
                 extern u32 tex_cache_ws_peak;
                 PortDbgX("  tex working set peak", tex_cache_ws_peak);
             }
+        }
+        {
+            extern void tri_bake_take(unsigned out[4]);
+            unsigned b[4];
+            tri_bake_take(b);
+            PortDbgX(" bake texels", b[0]);
+            PortDbgX("  bakes", b[1]);
+            PortDbgX("  skip 2-tile", b[2]);
+            PortDbgX("  skip budget", b[3]);
         }
         PortDbgX(" tex miss", misses);
         {

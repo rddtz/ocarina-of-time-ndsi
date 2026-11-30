@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "rsp_decode.h"
+#include "tri_bake.h"
 #include "mtx_convert.h"
 #include "rsp_light.h"
 #include "rsp_cc.h"
@@ -212,6 +213,7 @@ static int flush_fog(RspState *st) {
     return 1;
 }
 
+static uint32_t cycle_type(const RspState *st);
 static int two_cycle(const RspState *st) {
     return (st->other_h & (3u << G_MDSFT_CYCLETYPE)) == G_CYC_2CYCLE;
 }
@@ -259,9 +261,18 @@ static void flush_tex(RspState *st) {
     if (!st->tex_dirty) return;
     st->tex_dirty = 0;
     PROF_BEGIN();
-    int mask = st->tex_on ? cc_texel_mask(st->combine, two_cycle(st)) : 0;
+    int two = two_cycle(st);
+    int mask = st->tex_on ? cc_texel_mask(st->combine, two) : 0;
     st->draw_tile = (uint8_t)draw_tile(st, mask);
-    bind_tile(st, st->draw_tile, mask != 0);
+    const GeTex *baked = mask && cycle_type(st) != G_CYC_COPY ? tri_bake(st, two, mask) : 0;
+    st->tex_baked = baked != 0;
+    if (baked) {
+        st->draw_tile = (uint8_t)((mask & 1) ? st->tex_tile & 7 : (st->tex_tile + 1) & 7);
+        if (!st->tex_bound_valid || st->tex_bound != baked) st->be->bind_texture(st->be->ctx, baked);
+        st->tex_bound = baked, st->tex_bound_valid = 1;
+    } else {
+        bind_tile(st, st->draw_tile, mask != 0);
+    }
     PROF_END(st, PROF_TEX);
 }
 
@@ -657,9 +668,11 @@ static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
         case G_SETPRIMCOLOR:
             color8(w1, st->prim);
             st->prim_lod = (uint8_t)w0;
+            if (st->tex_baked) st->tex_dirty = 1; /* the baked texture depends on prim */
             return 1;
         case G_SETENVCOLOR:
             color8(w1, st->env);
+            if (st->tex_baked) st->tex_dirty = 1;
             return 1;
         case G_SETFOGCOLOR:
             color8(w1, st->fog_color);

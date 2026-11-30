@@ -1,0 +1,177 @@
+/* Combiner baking for triangles. The DS draws texture * vertex color. The N64 combiner is (a - b) * c + d,
+ * twice, over two texels, shade, prim and env; the vertex path (shade_vtx) evaluates it with the texels at
+ * 255, which is exact only while texels enter as factors. Otherwise (moon: (PRIM - ENV) * TEXEL0 + ENV;
+ * terrain: lerp(TEXEL0, TEXEL1, ENV_ALPHA) * SHADE) the texel part is evaluated here, per texel, with shade
+ * white:
+ *   texel' = f(texels, shade = 1) / f(texels = 1, shade = 1)      (per channel)
+ * and the vertex color stays f(texels = 1, shade), so texel' * vertex = f exactly when f separates into
+ * g(texels) * h(shade), which covers the combiners the game uses (the shade-dependent part is a product).
+ * One texel only: two (lerp of two textures by a factor) are drawn in two passes by the caller. */
+#include <string.h>
+#include <stdio.h>
+#include "tri_bake.h"
+#include "rsp_cc.h"
+#include "rdp_tex.h"
+#include "tex_cache.h"
+#include "tex_pack.h"
+#include "tex_quant.h"
+#include "n64_gbi.h"
+
+#define BAKE_MAX_TEXELS 4096u     /* 64x64 */
+#define BAKE_BUDGET_TEXELS 16384u /* per frame: beyond it, the plain texture this frame */
+#define TEXKEY_TRI_BAKED 0xB1     /* TexKey fmt: outside G_IM_FMT_* (rect_bake uses 0xB0) */
+
+static uint8_t sRgba0[BAKE_MAX_TEXELS * 4], sOut[BAKE_MAX_TEXELS * 4];
+static uint8_t sIdx[BAKE_MAX_TEXELS];
+static uint32_t sBudgetFrame, sBudgetUsed;
+static unsigned sStat[4];
+
+/* debug: log the first N bakes (DSi game build provides dsi_print) */
+extern void dsi_print(const char *s) __attribute__((weak));
+#ifndef TRI_BAKE_LOG
+#define TRI_BAKE_LOG 0
+#endif
+static int sLog = TRI_BAKE_LOG;
+
+void tri_bake_take(unsigned out[4]) {
+    for (int i = 0; i < 4; i++) out[i] = sStat[i], sStat[i] = 0;
+}
+
+/* the texture last baked per source address: a new version (prim/env animated) takes over its VRAM */
+#define PREV_SLOTS 16
+static struct {
+    const uint8_t *addr;
+    const GeTex *tex;
+} sPrev[PREV_SLOTS];
+static int sPrevNext;
+
+static uint32_t fnv(uint32_t h, uint32_t v) {
+    return (h ^ v) * 16777619u;
+}
+
+static uint32_t tlut_content(const TexDesc *d) {
+    if (d->fmt != G_IM_FMT_CI || !d->tlut) return 0;
+    uint32_t h = 2166136261u, n = d->siz == G_IM_SIZ_4b ? 16 : 256;
+    for (uint32_t i = 0; i < n; i++) h = fnv(h, d->tlut[i]);
+    return h;
+}
+
+const GeTex *tri_bake(RspState *st, int two, int mask) {
+    CcInputs in;
+    for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i], in.shade[i] = 255;
+    in.prim_lod = st->prim_lod;
+    static CcProg prog;
+    cc_compile_tex(st->combine, two, &in, &prog);
+    /* two texels: drawn in two passes by the caller, not baked (a blend factor that changes every frame, sky
+     * day/night, would rebake every frame) */
+    if (mask == 3) return 0;
+    int need = cc_prog_needs_bake(&prog);
+    if (!need) return 0;
+
+    int base = (mask & 1) ? st->tex_tile & 7 : (st->tex_tile + 1) & 7;
+    TexDesc d0;
+    if (rdp_tex_desc(&st->rdp, base, &d0)) return 0;
+    if ((uint32_t)d0.width * d0.height > BAKE_MAX_TEXELS) return 0;
+
+    /* everything the texels depend on */
+    uint32_t h = 2166136261u;
+    h = fnv(h, (uint32_t)(st->combine >> 32)), h = fnv(h, (uint32_t)st->combine), h = fnv(h, (uint32_t)two);
+    /* an exact channel group bakes to the plain texel whatever the constants: only the inexact ones key it
+     * (moon: color baked, alpha PRIM_A * TEXEL0 animated without rebakes) */
+    uint32_t w0 = (uint32_t)(st->combine >> 32);
+    int c0 = (w0 >> 15) & 31, c1 = w0 & 31; /* color c slots: PRIM_ALPHA / ENV_ALPHA bring the alphas in */
+    int alpha_in = (need & 2) || c0 == G_CCMUX_PRIMITIVE_ALPHA || c0 == G_CCMUX_ENV_ALPHA ||
+                   (two && (c1 == G_CCMUX_PRIMITIVE_ALPHA || c1 == G_CCMUX_ENV_ALPHA));
+    for (int i = 0; i < 4; i++)
+        if ((i < 3 && (need & 1)) || (i == 3 && alpha_in)) h = fnv(h, st->prim[i] | st->env[i] << 8);
+    h = fnv(h, st->prim_lod), h = fnv(h, tlut_content(&d0));
+    TexKey k;
+    memset(&k, 0, sizeof k);
+    k.addr = d0.addr, k.tlut_hash = h | 1, k.w = d0.width, k.h = d0.height, k.line = d0.line_bytes;
+    k.fmt = TEXKEY_TRI_BAKED, k.siz = (uint8_t)(d0.fmt << 4 | d0.siz);
+    k.cms = d0.cms, k.cmt = d0.cmt, k.masks = d0.masks, k.maskt = d0.maskt;
+    const GeTex *hit = tex_cache_find(st->tcache, &k);
+    if (hit) return hit;
+
+    uint32_t n = (uint32_t)d0.width * d0.height;
+    if (sLog > 0 && dsi_print) {
+        char b[80];
+        sLog--;
+        snprintf(b, sizeof b, "B %06lx%08lx %d %dx%d f%d%d p%02x%02x%02x%02x e%02x%02x%02x%02x\n",
+                 (unsigned long)(st->combine >> 32), (unsigned long)(uint32_t)st->combine, mask, d0.width, d0.height,
+                 d0.fmt, d0.siz, st->prim[0], st->prim[1], st->prim[2], st->prim[3], st->env[0], st->env[1],
+                 st->env[2], st->env[3]);
+        dsi_print(b);
+    }
+    if (sBudgetFrame != st->tcache->frame) sBudgetFrame = st->tcache->frame, sBudgetUsed = 0;
+    if (sBudgetUsed + n > BAKE_BUDGET_TEXELS) {
+        sStat[3]++;
+        return 0;
+    }
+    if (tex_decode_rgba8888(&d0, sRgba0, BAKE_MAX_TEXELS)) return 0;
+    sBudgetUsed += n;
+
+    /* per channel: texel' = f(t) * 255 / f(1), as 16.16 reciprocals */
+    uint32_t white = 0xFFFFFFFFu;
+    uint32_t den = cc_run_tex(&prog, white, white, white);
+    uint32_t rcp[4];
+    for (int c = 0; c < 4; c++) {
+        uint32_t dc = (den >> (c * 8)) & 0xFF;
+        rcp[c] = dc ? (255u << 16) / dc + 1 : 0;
+    }
+    const uint32_t *s0 = (const uint32_t *)(const void *)sRgba0;
+    uint32_t *o = (uint32_t *)(void *)sOut;
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t r = cc_run_tex(&prog, white, s0[i], s0[i]), w = 0; /* d0: the one texel read */
+        for (int c = 0; c < 4; c++) {
+            uint32_t v = rcp[c] ? (((r >> (c * 8)) & 0xFF) * rcp[c]) >> 16 : 255;
+            w |= (v > 255 ? 255 : v) << (c * 8);
+        }
+        o[i] = w;
+    }
+
+    int slot = 0;
+    while (slot < PREV_SLOTS && sPrev[slot].addr != d0.addr) slot++;
+    if (slot == PREV_SLOTS) {
+        slot = sPrevNext, sPrevNext = (sPrevNext + 1) & (PREV_SLOTS - 1);
+        sPrev[slot].addr = d0.addr, sPrev[slot].tex = 0;
+    }
+
+    TexPacked p;
+    uint16_t *pal = 0;
+    uint32_t pal_bytes = 0;
+    /* packed in place at the staging head (tex_cache_stage(c, 0)), then reserved */
+    if (tex_has_partial_alpha(sOut, (int)n)) {
+        uint16_t qpal[32];
+        if (tex_quant_a3i5(sOut, d0.width, d0.height, sIdx, qpal)) return 0;
+        uint8_t *dst = tex_cache_stage(st->tcache, 0);
+        if (!dst || tex_pack_indices(sIdx, d0.width, d0.height, GE_TEX_A3I5, dst,
+                                     TEX_STAGE_BYTES - st->tcache->stage_used, &p))
+            return 0;
+        if (!tex_cache_stage(st->tcache, p.bytes)) return 0;
+        pal_bytes = sizeof qpal;
+        pal = (uint16_t *)(void *)tex_cache_stage(st->tcache, pal_bytes);
+        if (!pal) return 0;
+        memcpy(pal, qpal, sizeof qpal);
+        const GeTex *t = tex_cache_put(st->tcache, &k, dst, &p, pal, pal_bytes, sPrev[slot].tex);
+        sPrev[slot].tex = t;
+        if (!t) return 0;
+        GeTex *m = (GeTex *)t;
+        m->repeat_s = !(d0.cms & G_TX_CLAMP) && d0.masks, m->repeat_t = !(d0.cmt & G_TX_CLAMP) && d0.maskt;
+        m->mirror_s = (d0.cms & G_TX_MIRROR) && d0.masks, m->mirror_t = (d0.cmt & G_TX_MIRROR) && d0.maskt;
+        sStat[0] += n, sStat[1]++;
+        return t;
+    }
+    uint8_t *dst = tex_cache_stage(st->tcache, 0);
+    if (!dst || tex_pack(sOut, d0.width, d0.height, GE_TEX_RGB5A1, dst, TEX_STAGE_BYTES - st->tcache->stage_used, &p))
+        return 0;
+    if (!tex_cache_stage(st->tcache, p.bytes)) return 0;
+    const GeTex *t = tex_cache_put(st->tcache, &k, dst, &p, 0, 0, sPrev[slot].tex);
+    sPrev[slot].tex = t;
+    if (!t) return 0;
+    GeTex *m = (GeTex *)t;
+    m->repeat_s = !(d0.cms & G_TX_CLAMP) && d0.masks, m->repeat_t = !(d0.cmt & G_TX_CLAMP) && d0.maskt;
+    m->mirror_s = (d0.cms & G_TX_MIRROR) && d0.masks, m->mirror_t = (d0.cmt & G_TX_MIRROR) && d0.maskt;
+    sStat[0] += n, sStat[1]++;
+    return t;
+}
