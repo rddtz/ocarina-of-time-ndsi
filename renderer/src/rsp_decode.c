@@ -58,7 +58,7 @@ void *rsp_resolve_simple(uint32_t w1, const uintptr_t seg[16]) {
 
 void rsp_init(RspState *st, const GeBackend *be, RspResolve resolve) {
     memset(st, 0, sizeof(*st));
-    st->proj_layer_sent = 0x7FFFFFFE; /* nothing sent yet */
+    st->proj_layer_sent = 0x7FFFFFFD; /* nothing sent yet */
     st->be = be;
     st->resolve = resolve;
     for (int i = 0; i < 16; i++) st->proj[i] = st->model[0][i] = (i % 5 == 0) ? 65536 : 0;
@@ -163,16 +163,30 @@ static int next_layer(RspState *st) {
     return c;
 }
 
-#define LAYER_NONE 0x7FFFFFFF /* the game's own projection */
+#define LAYER_NONE 0x7FFFFFFF  /* the game's own projection */
+#define LAYER_DECAL 0x7FFFFFFE /* the game's projection, pulled toward the camera */
+/* N64 decals (ZMODE_DEC: shadows, ground and wall marks) pass the z test when coplanar with what is under them;
+ * the DS test is "less" (and "equal" needs bit-identical depth, which differently tessellated polygons do not
+ * have). Decals get clip z - D * h instead, h being the model matrix output w (1 / 4, mtx_convert.h): an exact
+ * edit of one projection entry, so no rounding differs from the surface under the decal. In z / w that is
+ * D / w_n64: 0.25 / w_n64 = 4096 / w_n64 depth steps of 1 / 16384 (14 at 300 units, 2 at 2000), a lift of
+ * w_n64 / 80 units. */
+#define DECAL_BIAS 1024 /* D = 0.25 in 20.12 */
 static void flush_depth(RspState *st) {
     int noz = st->tcache && (!(st->geometry_mode & G_ZBUFFER) || !(st->other_l & Z_CMP)); /* game only */
     int c = LAYER_NONE;
-    if (noz) c = next_layer(st);
-    else st->zseen = 1;
+    if (noz) {
+        c = next_layer(st);
+    } else {
+        st->zseen = 1;
+        if (st->tcache && (st->other_l & ZMODE_DEC) == ZMODE_DEC) c = LAYER_DECAL;
+    }
     if (c == st->proj_layer_sent) return;
     int32_t g[16];
     mtx_ge_proj(st->proj, g);
-    if (c != LAYER_NONE)
+    if (c == LAYER_DECAL)
+        g[3 * 4 + 2] -= DECAL_BIAS;
+    else if (c != LAYER_NONE)
         for (int i = 0; i < 4; i++) g[i * 4 + 2] = (int32_t)(((int64_t)g[i * 4 + 3] * c) >> 12);
     st->be->load_projection(st->be->ctx, g);
     st->proj_layer_sent = c;
