@@ -26,5 +26,7 @@ void cc_eval(uint64_t combine, int two_cycle, const CcInputs *in, uint8_t out_rg
 int cc_uses_texture(uint64_t combine, int two_cycle);
 /* bit 0: TEXEL0 (or its alpha) is read, bit 1: TEXEL1 */
 int cc_texel_mask(uint64_t combine, int two_cycle);
+/* the color (not alpha) part reads a texel: otherwise the texture only supplies alpha */
+int cc_color_reads_texel(uint64_t combine, int two_cycle);
 
 #endif

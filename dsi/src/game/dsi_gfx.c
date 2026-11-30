@@ -32,6 +32,14 @@ void PortGfx_RunTask(OSTask *task) {
 #ifndef DSI_RECT_DUMP
 #define DSI_RECT_DUMP 0 /* a frame number: log that frame's 2D rects to the screen */
 #endif
+#ifdef DSI_MISS_DUMP /* a frame number: log the texture misses from there on */
+        if (sFrames == DSI_MISS_DUMP) {
+            extern int tex_cache_log_misses;
+            dsi_quiet = 1;
+            dsi_screen_clear();
+            tex_cache_log_misses = 22;
+        }
+#endif
         if (DSI_RECT_DUMP && sFrames == DSI_RECT_DUMP) {
             dsi_quiet = 1; /* from here the screen shows the rect dump only */
             dsi_screen_clear();
@@ -54,11 +62,21 @@ void PortGfx_RunTask(OSTask *task) {
         extern void Port3ds_PumpInput(void);
         extern void Audio_PortEnsureNullChannels(void);
         extern void PortSram_Tick(void);
+        extern void Port3ds_PumpAudio(void);
+        static unsigned sPumpedVbl;
+        unsigned due = dsi_vblank_count() - sPumpedVbl;
         Port3ds_PumpInput();
         Audio_PortEnsureNullChannels();
+        /* one audio update per retrace elapsed, as the N64 audio thread runs (at most 6 to catch up) */
+        if (!sPumpedVbl || due > 6) due = sPumpedVbl ? 6 : 1;
+        sPumpedVbl = dsi_vblank_count();
+        while (due--) Port3ds_PumpAudio();
         PortSram_Tick();
     }
-    if ((++sFrames % 60) == 1 && !(DSI_RECT_DUMP && sFrames >= DSI_RECT_DUMP)) {
+    #ifndef DSI_MISS_DUMP
+#define DSI_MISS_DUMP 0x7fffffff
+#endif
+    if ((++sFrames % 60) == 1 && !(DSI_RECT_DUMP && sFrames >= DSI_RECT_DUMP) && sFrames < DSI_MISS_DUMP) {
         unsigned hits, misses, fails;
         gfx_tex_stats(&hits, &misses, &fails);
         static unsigned sLastVbl;
@@ -85,6 +103,13 @@ void PortGfx_RunTask(OSTask *task) {
                 PortDbgX("  vtx/frame", n[1] / 60);
                 PortDbgX("  cc compiles/frame", n[2] / 60);
             }
+        }
+        {
+            extern u32 gDsiAudioUnderruns, gDsiAudioDrops, gDsiAudioCycles;
+            PortDbgX(" audio us/frame", gDsiAudioCycles / 2010);
+            PortDbgX(" audio underruns", gDsiAudioUnderruns);
+            PortDbgX(" audio drops", gDsiAudioDrops);
+            gDsiAudioCycles = 0;
         }
         sLastVbl = vbl;
         PortDbgX(" tris", gfx_tri_count());

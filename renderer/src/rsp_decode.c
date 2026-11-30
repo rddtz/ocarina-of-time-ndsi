@@ -8,6 +8,7 @@
 #include "rsp_light.h"
 #include "rsp_cc.h"
 #include "tex_cache.h"
+#include "tex_pack.h"
 
 #define OPCODE(w0) ((uint8_t)((w0) >> 24))
 
@@ -154,6 +155,15 @@ static void bind_tile(RspState *st, int tile, int want) {
     if (want) {
         TexDesc d;
         if (!rdp_tex_desc(&st->rdp, tile, &d)) t = tex_cache_get(st->tcache, &d);
+    }
+    /* the DS multiplies texture color into the vertex color: a texture the combiner reads for alpha only
+     * (fonts, window frames: color = PRIM, alpha = TEXEL0 * PRIM) must look white */
+    if (t && t->format == GE_TEX_A5I3 && (st->other_h & (3u << G_MDSFT_CYCLETYPE)) != G_CYC_COPY &&
+        !cc_color_reads_texel(st->combine, two_cycle(st))) {
+        st->tex_white = *t;
+        st->tex_white.pal_off = GE_PAL_A5I3_WHITE;
+        t = &st->tex_white;
+        st->tex_bound_valid = 0; /* contents may differ from the last white binding */
     }
     if (!st->tex_bound_valid || t != st->tex_bound) {
         st->be->bind_texture(st->be->ctx, t);

@@ -61,6 +61,7 @@ void ge_nds_init(void) {
     for (int i = 0; i < 8; i++) {
         int g = i * 31 / 7;
         VRAM_E[i] = (u16)RGB15(g, g, g);
+        VRAM_E[GE_PAL_A5I3_WHITE / 2 + i] = (u16)RGB15(31, 31, 31);
     }
     vramSetBankE(VRAM_E_TEX_PALETTE);
     glEnable(GL_TEXTURE_2D | GL_BLEND);

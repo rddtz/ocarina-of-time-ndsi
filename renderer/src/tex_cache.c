@@ -2,6 +2,7 @@
  * VRAM is a ring; making room evicts what overlaps, except textures already
  * used this frame (their polygons are still to be rendered). */
 #include <string.h>
+#include <stdio.h>
 #include "tex_cache.h"
 #include "tex_pack.h"
 #include "n64_gbi.h"
@@ -153,6 +154,18 @@ static uint8_t *stage_take(TexCache *c, uint32_t bytes) {
     return p;
 }
 
+/* debug: log the next N misses (DSi game build provides dsi_print) */
+extern void dsi_print(const char *s) __attribute__((weak));
+int tex_cache_log_misses;
+static void log_miss(const TexDesc *d, const char *what, uint32_t stage) {
+    if (tex_cache_log_misses <= 0 || !dsi_print) return;
+    tex_cache_log_misses--;
+    char b[64];
+    snprintf(b, sizeof b, "%s %08x %dx%d f%d s%d st%u\n", what, (unsigned)(uintptr_t)d->addr, d->width, d->height,
+             d->fmt, d->siz, (unsigned)(stage >> 10));
+    dsi_print(b);
+}
+
 const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     TexKey k;
     make_key(d, &k);
@@ -166,6 +179,7 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
         }
     }
     c->stats.misses++;
+    log_miss(d, "miss", c->stage_used);
 
     TexPacked p;
     int c0 = 0;

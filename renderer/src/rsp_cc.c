@@ -145,6 +145,15 @@ int cc_texel_mask(uint64_t combine, int two_cycle) {
     return mask;
 }
 
+int cc_color_reads_texel(uint64_t combine, int two_cycle) {
+    for (int n = 0; n <= two_cycle; n++) {
+        CcCycle k;
+        unpack(combine, n, &k);
+        if (tex_bits(k.a, 0) | tex_bits(k.b, 0) | tex_bits(k.c, 1) | tex_bits(k.d, 0)) return 1;
+    }
+    return 0;
+}
+
 int cc_uses_texture(uint64_t combine, int two_cycle) {
     for (int n = 0; n <= two_cycle; n++) {
         CcCycle k;

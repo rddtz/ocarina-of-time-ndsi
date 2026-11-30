@@ -66,6 +66,10 @@ u64 osGetTime(void) {
     /* 32728.5 Hz -> 46875000 Hz (OS_CLOCK_RATE 62500000 * 3 / 4) */
     return sTicks * 46875000ull / 32728ull;
 }
+u64 dsi_ticks(void) { /* raw 32728.5 Hz ticks (1024 bus cycles each) */
+    timer_poll();
+    return sTicks;
+}
 u64 svcGetSystemTick(void) { /* 3DS tick: 268111856 Hz */
     timer_poll();
     return sTicks * 268111856ull / 32728ull;
@@ -82,16 +86,53 @@ u32 linearSpaceFree(void) {
     return 0;
 }
 
-/* ---- audio (muted) ---- */
+/* ---- audio: dsi_audio.c ---- */
 void Port3ds_PumpAudioInLoad(void) {}
-void Port3ds_AudioTaskRun(void *task) { (void)task; }
-void Port3ds_AudioSubmitAi(const s16 *stereo, int nframes) { (void)stereo; (void)nframes; }
-int Port3ds_AudioQueuedFrames(void) { return 0; }
 
 /* ---- input: N64 pad bits (CONT_*), D-pad as the analog stick for now ---- */
+#ifdef DSI_AUTOKEYS
+/* scripted keys for unattended tests: "frame:keys:frames;..." counted in game frames */
+static u32 autokeys(void) {
+    static unsigned frame;
+    const char *p = DSI_AUTOKEYS;
+    u32 k = 0;
+    frame++;
+    while (*p) {
+        unsigned at = 0, len = 0;
+        u32 keys = 0;
+        while (*p >= '0' && *p <= '9') at = at * 10 + (unsigned)(*p++ - '0');
+        if (*p == ':') p++;
+        for (; *p && *p != ':'; p++) {
+            switch (*p) {
+            case 'A': keys |= KEY_A; break;
+            case 'B': keys |= KEY_B; break;
+            case 'S': keys |= KEY_START; break;
+            case 'E': keys |= KEY_SELECT; break;
+            case 'Z': keys |= KEY_L; break;
+            case 'R': keys |= KEY_R; break;
+            case 'X': keys |= KEY_X; break;
+            case 'Y': keys |= KEY_Y; break;
+            case 'U': keys |= KEY_UP; break;
+            case 'D': keys |= KEY_DOWN; break;
+            case 'L': keys |= KEY_LEFT; break;
+            case 'G': keys |= KEY_RIGHT; break;
+            }
+        }
+        if (*p == ':') p++;
+        while (*p >= '0' && *p <= '9') len = len * 10 + (unsigned)(*p++ - '0');
+        if (*p == ';') p++;
+        if (frame >= at && frame < at + (len ? len : 1)) k |= keys;
+    }
+    return k;
+}
+#endif
+
 unsigned short PortInput_GetPad(signed char *outX, signed char *outY) {
     scanKeys();
     u32 k = keysHeld();
+#ifdef DSI_AUTOKEYS
+    k |= autokeys();
+#endif
     signed char x = 0, y = 0;
     if (k & KEY_LEFT) x = -80;
     if (k & KEY_RIGHT) x = 80;

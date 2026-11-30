@@ -38,6 +38,10 @@ GAME_CFLAGS := $(ARCH) -std=gnu90 -O2 -fno-strict-aliasing -funsigned-char -fno-
 NDS_CFLAGS := $(ARCH) -std=gnu11 -O2 -Wall -ffunction-sections -fdata-sections -DARM9 -D__NDS__ -D__DSI__ \
               -D_LANGUAGE_C -DF3DEX_GBI_2 -Wno-missing-braces -I$(LIBNDS)/include -I$(DEVKITPRO)/calico/include \
               -I$(REND)/include -I$(REND)/src -I$(ROOT)/dsi/src -I$(GAME)/include
+# DSI_KEYS: scripted input for unattended tests, "frame:keys:frames;..." (keys: A B S=start Z R X Y E=select U D L G=right)
+ifneq ($(DSI_KEYS),)
+NDS_CFLAGS += -DDSI_AUTOKEYS='"$(DSI_KEYS)"'
+endif
 
 GAME_EXCLUDE := \
   src/boot/build.c src/code/fault_gc_drawer.c \

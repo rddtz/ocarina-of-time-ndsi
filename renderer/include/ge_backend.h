@@ -20,6 +20,7 @@ typedef struct {
     uint8_t repeat_s, repeat_t, mirror_s, mirror_t;
     uint8_t color0_transparent; /* palette formats: index 0 is see-through */
     uint32_t pal_off;           /* palette VRAM byte offset (16-byte aligned); 0 = the A5I3 gray palette */
+#define GE_PAL_A5I3_WHITE 16u   /* A5I3 palette of 8 whites: the texture gives alpha only */
 } GeTex;
 
 /* Screen-space rectangle, drawn over the 3D with the current texture binding. */
