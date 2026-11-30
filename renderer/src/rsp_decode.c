@@ -8,6 +8,7 @@
 #include "mtx_convert.h"
 #include "rsp_light.h"
 #include "rsp_cc.h"
+#include "depth_map.h"
 #include "tex_cache.h"
 #include "tex_pack.h"
 #include "rsp_fog.h"
@@ -156,7 +157,7 @@ static int next_layer(RspState *st) {
         /* a scene with z-buffered geometry keeps its background within a few layers of the far plane;
          * a 2D screen (menus: the last frame had none) gets the whole range */
         int c = 4088 - st->sky_layer;
-        if (st->sky_layer < (st->zseen_prev ? 6 : 8178)) st->sky_layer++;
+        if (st->sky_layer < (st->zseen_prev ? 100 : 8178)) st->sky_layer++; /* 100: stay in the sky band, depth_map.h */
         return c;
     }
     int c = -st->ovl_layer;
@@ -185,6 +186,9 @@ static void flush_depth(RspState *st) {
     if (c == st->proj_layer_sent) return;
     int32_t g[16];
     mtx_ge_proj(st->proj, g);
+    if (c == LAYER_NONE || c == LAYER_DECAL) /* world depth in [-1, 0.97]: the sky band stays behind it */
+        for (int i = 0; i < 4; i++)
+            g[i * 4 + 2] = (int32_t)(((int64_t)g[i * 4 + 2] * DEPTH_A - (int64_t)g[i * 4 + 3] * DEPTH_B) >> 12);
     if (c == LAYER_DECAL)
         g[3 * 4 + 2] -= DECAL_BIAS;
     else if (c != LAYER_NONE)

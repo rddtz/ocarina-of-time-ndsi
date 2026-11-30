@@ -7,6 +7,7 @@
  */
 #include "rsp_fog.h"
 #include "n64_gbi.h"
+#include "depth_map.h"
 
 #define FOG_D_MAX 0x7FFF /* 15-bit depth of the far plane */
 
@@ -15,9 +16,17 @@ int fog_poly_wants(uint32_t geometry_mode, uint32_t other_l) {
     return ((other_l >> 30) & 3) == G_BL_CLR_FOG && ((other_l >> 26) & 3) == G_BL_A_SHADE;
 }
 
-/* N64 fog alpha at 15-bit depth d (ndc_z = (d - 0x3FFF) / 0x4000) */
+/* DS 15-bit depth <-> the depth the N64 ndc would give (depth_map.h squeezes the game's range) */
+static int32_t ds_to_n64(int32_t d) {
+    return 0x3FFF + (int32_t)((((int64_t)(d - 0x3FFF) << 12) + (int64_t)DEPTH_B * 0x4000) / DEPTH_A);
+}
+static int32_t n64_to_ds(int32_t d) {
+    return 0x3FFF + (int32_t)(((int64_t)(d - 0x3FFF) * DEPTH_A - (int64_t)DEPTH_B * 0x4000) >> 12);
+}
+
+/* N64 fog alpha at DS 15-bit depth d (N64 ndc_z = (ds_to_n64(d) - 0x3FFF) / 0x4000) */
 static int fog_alpha(int32_t d, int32_t fm, int32_t fo) {
-    int32_t a = (((d - 0x3FFF) * fm) >> 14) + fo;
+    int32_t a = (((ds_to_n64(d) - 0x3FFF) * fm) >> 14) + fo;
     return a < 0 ? 0 : a > 255 ? 255 : (int)a;
 }
 
@@ -27,7 +36,7 @@ static void fog_range(int32_t fm, int32_t fo, int32_t *lo, int32_t *hi) {
         *lo = 0, *hi = FOG_D_MAX;
         return;
     }
-    int32_t d0 = 0x3FFF - fo * 0x4000 / fm, d1 = 0x3FFF + (255 - fo) * 0x4000 / fm;
+    int32_t d0 = n64_to_ds(0x3FFF - fo * 0x4000 / fm), d1 = n64_to_ds(0x3FFF + (255 - fo) * 0x4000 / fm);
     *lo = d0 < 0 ? 0 : d0 > FOG_D_MAX ? FOG_D_MAX : d0;
     *hi = d1 < *lo ? *lo : d1 > FOG_D_MAX ? FOG_D_MAX : d1;
 }
