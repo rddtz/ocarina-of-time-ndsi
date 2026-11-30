@@ -79,7 +79,8 @@ typedef struct {
     CcProg prog;                 /* combiner compiled for the current state */
     uint32_t prog_stamp;
     uint64_t prog_combine;       /* inputs prog was compiled from */
-    uint8_t prog_prim[4], prog_env[4], prog_lod, prog_two, prog_valid;
+    uint32_t prog_prim, prog_env; /* rgba words */
+    uint8_t prog_lod, prog_two, prog_valid;
     uint32_t cimg, zimg;         /* G_SETCIMG / G_SETZIMG addresses as given */
     struct TexCache *tcache;     /* NULL: no textures, no combiner (M1a) */
     const GeTex *tex_bound;

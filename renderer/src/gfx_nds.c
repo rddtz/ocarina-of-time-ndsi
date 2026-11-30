@@ -5,7 +5,7 @@
 #include "tex_decode.h"
 #include "ge_nds.h"
 
-static RspState sRsp;
+static RspState sRsp __attribute__((section(".sbss")));
 static TexCache sTex;
 static unsigned sTris;
 

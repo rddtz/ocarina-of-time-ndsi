@@ -22,18 +22,25 @@ void tex_cache_begin_frame(TexCache *c) {
     c->stage_used = 0;
 }
 
-static uint32_t tlut_hash(const TexDesc *d) {
+static uint32_t tlut_hash(TexCache *c, const TexDesc *d) {
     if (d->fmt != G_IM_FMT_CI || !d->tlut) return 0;
-    int n = d->siz == G_IM_SIZ_4b ? 16 : 256;
+    uint32_t n = d->siz == G_IM_SIZ_4b ? 16 : 256;
+    /* hashing 256 entries per lookup is costly: remember it per palette slice until the next LOADTLUT */
+    unsigned m = ((uintptr_t)d->tlut >> 5) & 15;
+    if (d->tlut_gen && c->tlut_memo[m].tlut == d->tlut && c->tlut_memo[m].n == n && c->tlut_memo[m].gen == d->tlut_gen)
+        return c->tlut_memo[m].hash;
     uint32_t h = 2166136261u;
-    for (int i = 0; i < n; i++) h = (h ^ d->tlut[i]) * 16777619u;
-    return h | 1;
+    for (uint32_t i = 0; i < n; i++) h = (h ^ d->tlut[i]) * 16777619u;
+    h |= 1;
+    c->tlut_memo[m].tlut = d->tlut, c->tlut_memo[m].n = n, c->tlut_memo[m].gen = d->tlut_gen;
+    c->tlut_memo[m].hash = h;
+    return h;
 }
 
-static void make_key(const TexDesc *d, TexKey *k) {
+static void make_key(TexCache *c, const TexDesc *d, TexKey *k) {
     memset(k, 0, sizeof(*k));
     k->addr = d->addr;
-    k->tlut_hash = tlut_hash(d);
+    k->tlut_hash = tlut_hash(c, d);
     k->w = d->width, k->h = d->height, k->line = d->line_bytes;
     k->fmt = d->fmt, k->siz = d->siz;
     k->cms = d->cms, k->cmt = d->cmt, k->masks = d->masks, k->maskt = d->maskt;
@@ -181,7 +188,7 @@ static void log_miss(const TexDesc *d, const char *what, uint32_t stage) {
 
 const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     TexKey k;
-    make_key(d, &k);
+    make_key(c, d, &k);
     uint32_t h = key_hash(&k);
     for (uint32_t i = h & (TEX_HASH_SLOTS - 1); c->slot[i] >= 0; i = (i + 1) & (TEX_HASH_SLOTS - 1)) {
         TexEntry *e = &c->e[c->slot[i]];

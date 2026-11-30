@@ -44,6 +44,10 @@ typedef struct TexCache {
     uint32_t frame;
     uint32_t stage_used;
     TexCacheStats stats;
+    struct {
+        const uint16_t *tlut;
+        uint32_t n, gen, hash;
+    } tlut_memo[16]; /* palette hash by palette slice, valid while the RDP tlut_gen holds */
     uint8_t stage[TEX_STAGE_BYTES];
     uint8_t rgba[TEX_DECODE_MAX_TEXELS * 4];
 } TexCache;
