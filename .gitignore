@@ -15,3 +15,5 @@ tests/host/renderer/build/
 renderer/demo/build/
 renderer/demo/*.elf
 docs/superpowers/
+dsi/build/
+dsi/*.elf

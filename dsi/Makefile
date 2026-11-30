@@ -1,0 +1,101 @@
+# OoT DSi build: the game (game/, the 3DS port fork) + the DS renderer (renderer/) + DSi platform code (dsi/src).
+# Needs: devkitARM + libnds, game/ set up (make setup + N64 build), tools/mkvrom.py for the asset image.
+#   make -C dsi            -> dsi/oot.nds
+ifeq ($(strip $(DEVKITARM)),)
+$(error "Please set DEVKITARM in your environment. export DEVKITARM=<path to>devkitARM")
+endif
+include $(DEVKITARM)/ds_rules
+
+ROOT    := $(abspath ..)
+GAME    := $(ROOT)/game
+REND    := $(ROOT)/renderer
+BUILD   := $(ROOT)/dsi/build
+VERSION := ntsc-1.0
+N64_ELF := $(GAME)/build/$(VERSION)/oot-$(VERSION).elf
+TARGET  := $(ROOT)/dsi/oot
+
+ARCH    := -march=armv5te -mtune=arm946e-s -mthumb
+GCC_INC := $(shell $(DEVKITARM)/bin/arm-none-eabi-gcc $(ARCH) -print-file-name=include)
+LIBNDS  ?= $(DEVKITPRO)/libnds
+
+# ---- game world: decomp C, freestanding (flags of game/Makefile.3ds + __DSI__) ----
+GAME_DEFS := -D__3DS__ -D__DSI__ -DCOMPILER_GCC -DNON_MATCHING -DAVOID_UB \
+             -DPLATFORM_N64=1 -DPLATFORM_GC=0 -DPLATFORM_IQUE=0 \
+             -DOOT_VERSION=NTSC_1_0 -DOOT_REVISION=0 -DOOT_REGION=REGION_US \
+             -DLIBULTRA_VERSION=LIBULTRA_VERSION_I -DLIBULTRA_PATCH=1 \
+             -DDEBUG_FEATURES=0 -DNDEBUG -DF3DEX_GBI_2 -D_LANGUAGE_C \
+             -DMML_VERSION=MML_VERSION_OOT -D_MIPS_SZINT=32 -D_MIPS_SZLONG=32 -D_MIPS_SZPTR=32
+GAME_INC  := -nostdinc -isystem $(GCC_INC) -I$(GAME)/port/include -I$(GAME)/port/src -I$(GAME)/port/src/gfx \
+             -I$(GAME)/port/src/gfx/PR -I$(GAME)/include -I$(GAME)/include/libc -I$(GAME)/include/audio \
+             -I$(GAME)/src -I$(GAME)/build/$(VERSION) -I$(GAME) -I$(GAME)/extracted/$(VERSION)
+GAME_CFLAGS := $(ARCH) -std=gnu90 -O2 -fno-strict-aliasing -funsigned-char -fno-toplevel-reorder \
+               -Wno-implicit-function-declaration -Wno-builtin-declaration-mismatch -Wno-multichar \
+               -ffunction-sections -fdata-sections $(GAME_DEFS) $(GAME_INC)
+
+# ---- platform world: libnds + the renderer ----
+NDS_CFLAGS := $(ARCH) -std=gnu11 -O2 -Wall -ffunction-sections -fdata-sections -DARM9 -D__NDS__ -D__DSI__ \
+              -D_LANGUAGE_C -DF3DEX_GBI_2 -Wno-missing-braces -I$(LIBNDS)/include -I$(DEVKITPRO)/calico/include \
+              -I$(REND)/include -I$(REND)/src -I$(ROOT)/dsi/src -I$(GAME)/include
+
+GAME_EXCLUDE := \
+  src/boot/build.c src/code/fault_gc_drawer.c \
+  src/boot/z_std_dma.c src/libu64/runtime.c src/libc64/malloc.c \
+  src/code/z_kaleido_manager.c src/code/sched.c src/libu64/loadfragment2_n64.c \
+  src/boot/assert.c src/libc64/sleep.c src/code/sys_cfb.c src/boot/driverominit.c \
+  src/code/z_nulltask.c \
+  %_gc.c %_ique.c %_gc_%.c %_ique_%.c %_mq.c
+GAME_DECOMP := $(filter-out $(GAME_EXCLUDE), \
+    $(patsubst $(GAME)/%,%,$(shell find $(GAME)/src/code $(GAME)/src/audio $(GAME)/src/overlays $(GAME)/src/boot \
+        $(GAME)/src/libu64 $(GAME)/src/libc64 $(GAME)/src/buffers -name '*.c' ! -name '*.inc.c'))) \
+    $(patsubst $(GAME)/%,%,$(wildcard $(GAME)/src/libultra/gu/*.c))
+# port shims of the 3DS fork that are platform-neutral; native-asset tables are left out
+# (the DSi streams assets from the VROM image, tools/mkvrom.py)
+PORT_GAME := \
+  port/src/ultra_shims.c port/src/ultra_shims2.c port/src/ultra_shims3.c \
+  port/src/dma_shim.c port/src/sched_shim.c port/src/arena_shim.c \
+  port/src/rdram_shim.c port/src/boot_globals.c port/src/sleep_shim.c \
+  port/src/syscfb_shim.c port/src/runtime_shim.c port/src/loadfragment_shim.c \
+  port/src/kaleido_shim.c port/src/audio_microcode.c port/src/misc_freestanding.c \
+  port/src/port_link_stubs.c port/src/kanread_port.c \
+  port/src_gen/sequence_font_table_data.c port/src_gen/u32_asset_ranges.c
+
+# Overlays (actors, effects, gamestates) go to the DSi-only ARM9i binary: calico's ds9.ld places files named
+# *.twl.* there, since the DS-mode ARM9 binary is limited to 3.5 MB.
+GAME_TWL  := $(filter src/overlays/%,$(GAME_DECOMP))
+GAME_OBJS := $(addprefix $(BUILD)/game/,$(patsubst %.c,%.o,$(filter-out $(GAME_TWL),$(GAME_DECOMP)) $(PORT_GAME))) \
+             $(addprefix $(BUILD)/game/,$(patsubst %.c,%.twl.o,$(GAME_TWL)))
+REND_SRCS := $(wildcard $(REND)/src/*.c)
+NDS_SRCS  := $(wildcard $(ROOT)/dsi/src/*.c) $(REND_SRCS)
+NDS_OBJS  := $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.o,$(NDS_SRCS))
+OBJS      := $(GAME_OBJS) $(NDS_OBJS)
+
+.PHONY: all clean
+all: $(TARGET).nds
+
+$(BUILD)/game/%.twl.o: $(GAME)/%.c
+	@mkdir -p $(dir $@)
+	@$(CC) $(GAME_CFLAGS) -MMD -MP -c -o $@ $< || (echo "FAIL: $<" && false)
+
+$(BUILD)/game/%.o: $(GAME)/%.c
+	@mkdir -p $(dir $@)
+	@$(CC) $(GAME_CFLAGS) -MMD -MP -c -o $@ $< || (echo "FAIL: $<" && false)
+
+$(BUILD)/nds/%.o: $(ROOT)/%.c
+	@mkdir -p $(dir $@)
+	@$(CC) $(NDS_CFLAGS) -MMD -MP -c -o $@ $< || (echo "FAIL: $<" && false)
+
+# asset symbols the code references: their N64 addresses, segment-tagged (tools/mksyms.py)
+$(BUILD)/asset_syms.ld: $(OBJS) $(ROOT)/tools/mksyms.py
+	@python3 $(ROOT)/tools/mksyms.py $(N64_ELF) $@ $(OBJS)
+
+$(TARGET).elf: $(OBJS) $(BUILD)/asset_syms.ld
+	$(CC) $(ARCH) -specs=$(DEVKITPRO)/calico/share/ds9.specs -L$(DEVKITPRO)/calico/lib -Wl,-Map,$(BUILD)/oot.map \
+	  -o $@ $(OBJS) $(GAME)/port/rom_symbols.ld $(GAME)/port/audio_syms_stub.ld $(BUILD)/asset_syms.ld -L$(LIBNDS)/lib -L$(DEVKITPRO)/calico/lib -lfat -lnds9 -lcalico_ds9 -lm
+
+$(TARGET).nds: $(TARGET).elf
+	ndstool -c $@ -9 $< $(_ARM7_ELF)
+
+clean:
+	rm -rf $(BUILD) $(TARGET).elf $(TARGET).nds
+
+-include $(OBJS:.o=.d)
