@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "ge_backend.h"
 #include "tex_decode.h"
+#include "tex_pack.h"
 
 #define TEX_VRAM_BYTES (256u * 1024u)  /* default: VRAM banks A+B; vram_bytes may be raised to 512K (A-D) */
 #define TEX_CACHE_ENTRIES 512
@@ -57,5 +58,12 @@ void tex_cache_init(TexCache *c, const GeBackend *be);
 void tex_cache_begin_frame(TexCache *c);
 /* NULL: unsupported, too big, staging or VRAM full (stats.fails) */
 const GeTex *tex_cache_get(TexCache *c, const TexDesc *d);
+
+/* Textures built by the caller (not decoded from N64 memory), the key's fmt outside G_IM_FMT_*. prev: the
+ * previous version (same key addr, fmt and size), whose VRAM the new one takes over unless used this frame. */
+const GeTex *tex_cache_find(TexCache *c, const TexKey *k);
+uint8_t *tex_cache_stage(TexCache *c, uint32_t bytes); /* staging for the data and palette; NULL: full */
+const GeTex *tex_cache_put(TexCache *c, const TexKey *k, const uint8_t *data, const TexPacked *p,
+                           const uint16_t *pal, uint32_t pal_bytes, const GeTex *prev);
 
 #endif

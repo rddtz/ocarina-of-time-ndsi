@@ -186,18 +186,24 @@ static void log_miss(const TexDesc *d, const char *what, uint32_t stage) {
     dsi_print(b);
 }
 
+static TexEntry *lookup(TexCache *c, const TexKey *k, uint32_t h) {
+    for (uint32_t i = h & (TEX_HASH_SLOTS - 1); c->slot[i] >= 0; i = (i + 1) & (TEX_HASH_SLOTS - 1)) {
+        TexEntry *e = &c->e[c->slot[i]];
+        if (e->used && same_key(&e->key, k)) {
+            e->last_frame = c->frame;
+            c->stats.hits++;
+            return e;
+        }
+    }
+    return 0;
+}
+
 const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     TexKey k;
     make_key(c, d, &k);
     uint32_t h = key_hash(&k);
-    for (uint32_t i = h & (TEX_HASH_SLOTS - 1); c->slot[i] >= 0; i = (i + 1) & (TEX_HASH_SLOTS - 1)) {
-        TexEntry *e = &c->e[c->slot[i]];
-        if (e->used && same_key(&e->key, &k)) {
-            e->last_frame = c->frame;
-            c->stats.hits++;
-            return &e->tex;
-        }
-    }
+    TexEntry *hit = lookup(c, &k, h);
+    if (hit) return &hit->tex;
     c->stats.misses++;
     log_miss(d, "miss", c->stage_used);
 
@@ -299,6 +305,55 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     if (++c->inserts > TEX_HASH_SLOTS / 2 - TEX_CACHE_ENTRIES) slot_rebuild(c);
     else slot_insert(c, h, (int)(e - c->e));
     c->be->tex_upload(c->be->ctx, e->tex.vram_off, dst, p.bytes);
+    if (pal && c->be->pal_upload) c->be->pal_upload(c->be->ctx, e->tex.pal_off, pal, pal_bytes);
+    c->stats.uploads++;
+    return &e->tex;
+}
+
+const GeTex *tex_cache_find(TexCache *c, const TexKey *k) {
+    TexEntry *e = lookup(c, k, key_hash(k));
+    return e ? &e->tex : 0;
+}
+
+uint8_t *tex_cache_stage(TexCache *c, uint32_t bytes) {
+    return stage_take(c, bytes);
+}
+
+const GeTex *tex_cache_put(TexCache *c, const TexKey *k, const uint8_t *data, const TexPacked *p, const uint16_t *pal,
+                           uint32_t pal_bytes, const GeTex *prev) {
+    /* a texture rebuilt every frame takes over its previous version's VRAM: no churn through the ring */
+    TexEntry *e = 0;
+    if (prev && prev >= &c->e[0].tex && prev <= &c->e[TEX_CACHE_ENTRIES - 1].tex) {
+        TexEntry *o = &c->e[((const uint8_t *)prev - (const uint8_t *)&c->e[0].tex) / sizeof(TexEntry)];
+        if (&o->tex == prev && o->used && o->last_frame != c->frame && o->key.addr == k->addr &&
+            o->key.fmt == k->fmt && o->bytes == p->bytes && o->pal_bytes == (pal ? pal_bytes : 0))
+            e = o;
+    }
+    if (!e) {
+        e = free_entry(c);
+        int64_t off = e ? vram_alloc(c, p->bytes) : -1;
+        int64_t poff = 0;
+        if (off >= 0 && pal) poff = pal_alloc(c, pal_bytes);
+        if (off < 0 || poff < 0) {
+            c->stats.fails++, c->stats.fail_vram++;
+            return 0;
+        }
+        e->tex.vram_off = (uint32_t)off;
+        e->tex.pal_off = pal ? (uint32_t)poff : 0;
+    }
+    e->key = *k;
+    e->bytes = p->bytes;
+    e->pal_bytes = pal ? pal_bytes : 0;
+    e->last_frame = c->frame;
+    e->used = 1;
+    e->tex.format = p->format;
+    e->tex.log_w = p->log_w;
+    e->tex.log_h = p->log_h;
+    e->tex.repeat_s = e->tex.repeat_t = e->tex.mirror_s = e->tex.mirror_t = 0;
+    e->tex.color0_transparent = 0;
+    if (++c->inserts > TEX_HASH_SLOTS / 2 - TEX_CACHE_ENTRIES) slot_rebuild(c);
+    else slot_insert(c, key_hash(k), (int)(e - c->e));
+    c->be->tex_upload(c->be->ctx, e->tex.vram_off, data, p->bytes);
     if (pal && c->be->pal_upload) c->be->pal_upload(c->be->ctx, e->tex.pal_off, pal, pal_bytes);
     c->stats.uploads++;
     return &e->tex;
