@@ -32,7 +32,16 @@ static void halt(const char *msg) {
 
 int main(void) {
     setCpuClock(true);
+    /* top screen: 3D (the game), bottom screen: text console */
+    lcdMainOnTop();
+    videoSetMode(MODE_0_3D);
+    glInit();
+    glClearColor(0, 0, 0, 31);
+    glClearPolyID(63);
+    glClearDepth(0x7FFF);
+    glViewport(0, 0, 255, 191);
     consoleDemoInit();
+    defaultExceptionHandler(); /* a crash shows its registers instead of hanging silently */
     dsi_stderr_init(stderr);
     say("OoT DSi booting");
     /* the result also covers fat: (DLDI), absent on a DSi: try the files anyway */
