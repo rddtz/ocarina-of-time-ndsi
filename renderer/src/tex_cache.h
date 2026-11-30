@@ -7,6 +7,7 @@
 
 #define TEX_VRAM_BYTES (256u * 1024u)  /* default: VRAM banks A+B; vram_bytes may be raised to 512K (A-D) */
 #define TEX_CACHE_ENTRIES 512
+#define TEX_HASH_SLOTS 2048 /* power of two, > 2x entries */
 #define TEX_STAGE_BYTES (128u * 1024u) /* packed data waiting for the VBlank copy */
 #define TEX_PAL_BYTES (64u * 1024u)    /* palette VRAM (bank E) */
 #define TEX_PAL_FIRST 64u              /* 0..63: the fixed A5I3 gray palette */
@@ -35,6 +36,8 @@ typedef struct {
 typedef struct TexCache {
     const GeBackend *be;
     TexEntry e[TEX_CACHE_ENTRIES];
+    int16_t slot[TEX_HASH_SLOTS]; /* key hash -> entry index, -1 empty; may point at reused entries */
+    uint32_t inserts;             /* since the last rebuild of slot[] */
     uint32_t ring;       /* next VRAM offset */
     uint32_t pal_ring;   /* next palette VRAM offset */
     uint32_t vram_bytes; /* texture VRAM size in use */

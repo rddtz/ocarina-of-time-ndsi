@@ -71,7 +71,7 @@ GLUE_SRCS := $(wildcard $(ROOT)/dsi/src/game/*.c)
 GLUE_OBJS := $(patsubst $(ROOT)/%.c,$(BUILD)/glue/%.o,$(GLUE_SRCS))
 # the renderer's per-vertex/per-triangle code runs from ITCM (32K, no wait states) in ARM mode:
 # calico's ds9.ld places files named *.itcm.* there
-REND_HOT  := $(addprefix $(REND)/src/,rsp_decode.c rsp_cc.c ge_nds.c rsp_light.c mtx_convert.c)
+REND_HOT  := $(addprefix $(REND)/src/,rsp_decode.c rsp_cc.c ge_nds.c rsp_light.c mtx_convert.c tex_cache.c rdp_tex.c)
 NDS_OBJS  := $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.o,$(filter-out $(REND_HOT),$(NDS_SRCS))) \
              $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.itcm.o,$(REND_HOT))
 OBJS      := $(GAME_OBJS) $(NDS_OBJS) $(GLUE_OBJS)

@@ -170,12 +170,19 @@ static int16_t tex_coord(int16_t tc, uint16_t scale, uint8_t shift, uint16_t ul)
 static void shade_vtx(RspState *st, const GeVtx *src, int two, GeVtx *out) {
     const RdpTile *tile = &st->rdp.tile[st->tex_tile & 7];
     uint8_t shade[4] = {src->r, src->g, src->b, src->a}, c[4];
-    if (st->prog_stamp != st->shade_stamp) { /* the combiner only changes with the state */
-        CcInputs in;
-        for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i];
-        in.prim_lod = st->prim_lod;
-        cc_compile(st->combine, two, &in, &st->prog);
-        st->cnt.prog_compiles++;
+    if (st->prog_stamp != st->shade_stamp) { /* the combiner only changes with its own inputs */
+        if (!st->prog_valid || st->prog_combine != st->combine || st->prog_two != two ||
+            memcmp(st->prog_prim, st->prim, 4) || memcmp(st->prog_env, st->env, 4) || st->prog_lod != st->prim_lod) {
+            CcInputs in;
+            for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i];
+            in.prim_lod = st->prim_lod;
+            cc_compile(st->combine, two, &in, &st->prog);
+            st->cnt.prog_compiles++;
+            st->prog_combine = st->combine, st->prog_two = (uint8_t)two, st->prog_lod = st->prim_lod;
+            memcpy(st->prog_prim, st->prim, 4);
+            memcpy(st->prog_env, st->env, 4);
+            st->prog_valid = 1;
+        }
         st->prog_stamp = st->shade_stamp;
     }
     *out = *src;

@@ -12,6 +12,7 @@ void tex_cache_init(TexCache *c, const GeBackend *be) {
     c->frame = 1;
     c->pal_ring = TEX_PAL_FIRST;
     c->vram_bytes = TEX_VRAM_BYTES;
+    memset(c->slot, 0xFF, sizeof(c->slot));
 }
 
 void tex_cache_begin_frame(TexCache *c) {
@@ -34,6 +35,30 @@ static void make_key(const TexDesc *d, TexKey *k) {
     k->w = d->width, k->h = d->height, k->line = d->line_bytes;
     k->fmt = d->fmt, k->siz = d->siz;
     k->cms = d->cms, k->cmt = d->cmt, k->masks = d->masks, k->maskt = d->maskt;
+}
+
+static uint32_t key_hash(const TexKey *k) {
+    uint32_t h = (uint32_t)(uintptr_t)k->addr * 2654435761u;
+    h ^= k->tlut_hash + 0x9E3779B9u + (h << 6) + (h >> 2);
+    h ^= ((uint32_t)k->w << 16 | k->h) + ((uint32_t)k->fmt << 8 | k->siz) * 31u;
+    return h ^ (h >> 15);
+}
+
+static void slot_insert(TexCache *c, uint32_t h, int idx) {
+    for (uint32_t i = h & (TEX_HASH_SLOTS - 1);; i = (i + 1) & (TEX_HASH_SLOTS - 1)) {
+        if (c->slot[i] < 0) {
+            c->slot[i] = (int16_t)idx;
+            return;
+        }
+    }
+}
+
+/* drop the stale slots of reused entries: rebuild from the live entries */
+static void slot_rebuild(TexCache *c) {
+    memset(c->slot, 0xFF, sizeof(c->slot));
+    for (int i = 0; i < TEX_CACHE_ENTRIES; i++)
+        if (c->e[i].used) slot_insert(c, key_hash(&c->e[i].key), i);
+    c->inserts = 0;
 }
 
 static int same_key(const TexKey *a, const TexKey *b) {
@@ -108,8 +133,9 @@ static uint8_t *stage_take(TexCache *c, uint32_t bytes) {
 const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     TexKey k;
     make_key(d, &k);
-    for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
-        TexEntry *e = &c->e[i];
+    uint32_t h = key_hash(&k);
+    for (uint32_t i = h & (TEX_HASH_SLOTS - 1); c->slot[i] >= 0; i = (i + 1) & (TEX_HASH_SLOTS - 1)) {
+        TexEntry *e = &c->e[c->slot[i]];
         if (e->used && same_key(&e->key, &k)) {
             e->last_frame = c->frame;
             c->stats.hits++;
@@ -186,6 +212,8 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     e->tex.mirror_t = (d->cmt & G_TX_MIRROR) && d->maskt;
     e->tex.color0_transparent = pal ? (uint8_t)c0 : 0;
     e->tex.pal_off = pal ? (uint32_t)poff : 0;
+    if (++c->inserts > TEX_HASH_SLOTS / 2 - TEX_CACHE_ENTRIES) slot_rebuild(c);
+    else slot_insert(c, h, (int)(e - c->e));
     c->be->tex_upload(c->be->ctx, e->tex.vram_off, dst, p.bytes);
     if (pal && c->be->pal_upload) c->be->pal_upload(c->be->ctx, e->tex.pal_off, pal, pal_bytes);
     c->stats.uploads++;
