@@ -166,7 +166,9 @@ static void flush_tex(RspState *st) {
     if (!st->tex_dirty) return;
     st->tex_dirty = 0;
     PROF_BEGIN();
-    bind_tile(st, st->tex_tile, st->tex_on && cc_uses_texture(st->combine, two_cycle(st)));
+    /* the DS has one texture per polygon: TEXEL0's tile, or tile + 1 when only TEXEL1 is read */
+    int mask = st->tex_on ? cc_texel_mask(st->combine, two_cycle(st)) : 0;
+    bind_tile(st, (mask & 1) || !mask ? st->tex_tile : (st->tex_tile + 1) & 7, mask != 0);
     PROF_END(st, PROF_TEX);
 }
 

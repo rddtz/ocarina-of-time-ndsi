@@ -128,6 +128,23 @@ static int is_tex(int m) {
     return m == G_CCMUX_TEXEL0 || m == G_CCMUX_TEXEL1;
 }
 
+static int tex_bits(int m, int is_c) {
+    if (m == G_CCMUX_TEXEL0 || (is_c && m == G_CCMUX_TEXEL0_ALPHA)) return 1;
+    if (m == G_CCMUX_TEXEL1 || (is_c && m == G_CCMUX_TEXEL1_ALPHA)) return 2;
+    return 0;
+}
+
+int cc_texel_mask(uint64_t combine, int two_cycle) {
+    int mask = 0;
+    for (int n = 0; n <= two_cycle; n++) {
+        CcCycle k;
+        unpack(combine, n, &k);
+        mask |= tex_bits(k.a, 0) | tex_bits(k.b, 0) | tex_bits(k.c, 1) | tex_bits(k.d, 0);
+        mask |= tex_bits(k.aa, 0) | tex_bits(k.ab, 0) | tex_bits(k.ac, 0) | tex_bits(k.ad, 0);
+    }
+    return mask;
+}
+
 int cc_uses_texture(uint64_t combine, int two_cycle) {
     for (int n = 0; n <= two_cycle; n++) {
         CcCycle k;

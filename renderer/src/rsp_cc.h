@@ -24,5 +24,7 @@ void cc_run(const CcProg *p, const uint8_t shade[4], uint8_t out_rgba[4]);
 void cc_eval(uint64_t combine, int two_cycle, const CcInputs *in, uint8_t out_rgba[4]);
 /* TEXEL0/TEXEL1 or their alphas appear in a slot that is evaluated */
 int cc_uses_texture(uint64_t combine, int two_cycle);
+/* bit 0: TEXEL0 (or its alpha) is read, bit 1: TEXEL1 */
+int cc_texel_mask(uint64_t combine, int two_cycle);
 
 #endif
