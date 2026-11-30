@@ -8,7 +8,6 @@
 #include "mtx_convert.h"
 #include "rsp_light.h"
 #include "rsp_cc.h"
-#include "depth_map.h"
 #include "tex_cache.h"
 #include "tex_pack.h"
 #include "rsp_fog.h"
@@ -60,7 +59,7 @@ void *rsp_resolve_simple(uint32_t w1, const uintptr_t seg[16]) {
 
 void rsp_init(RspState *st, const GeBackend *be, RspResolve resolve) {
     memset(st, 0, sizeof(*st));
-    st->proj_layer_sent = 0x7FFFFFFD; /* nothing sent yet */
+    st->depth_mode_sent = -1; /* nothing sent yet */
     st->be = be;
     st->resolve = resolve;
     for (int i = 0; i < 16; i++) st->proj[i] = st->model[0][i] = (i % 5 == 0) ? 65536 : 0;
@@ -145,56 +144,56 @@ static void flush_poly(RspState *st, int alpha31, int fog) {
     }
 }
 
-/* N64 polygons drawn without the z-buffer (the sky, backgrounds) must not hide what follows, but the DS
- * always writes depth: give them the far plane (clip z = 0.998 w) through a variant projection. */
 /* Depth for polygons drawn without the z-buffer (the N64 paints them in order). The DS can only order by depth,
  * and always draws translucent polygons after opaque ones, so each no-z triangle or rectangle gets a layer
- * nearer than the previous one: drawing order becomes depth order. Before any z-buffered triangle this frame
- * (skybox, backgrounds) the layers sit at the far plane; after it (HUD, text, logos, overlays) they start in
- * the middle of the depth range and come toward the near plane. Layers are clip z / w in 1/4096 units. */
-static int next_layer(RspState *st) {
+ * nearer than the previous one: drawing order becomes depth order. Depth is clip W in 20.12 (W-buffer,
+ * ge_backend.h). With MTX_GE_CLIP_SHIFT 4 the world spans W 0.625 (zNear 10) to 800 (zFar 12800):
+ * - before any z-buffered triangle this frame (skybox, backgrounds): FAR layers from W 4080 down, each
+ *   triangle scaled so its farthest vertex sits on the layer; the visible sky stays above W 800;
+ * - after it (HUD, text, logos, overlays): FLAT layers from W 0.5 down to 0.125, below the near plane
+ *   (W >= 512 / 4096 keeps the screen position exact to a quarter pixel);
+ * - a 2D screen (menus: the last frame had no z-buffered geometry): FLAT layers over the whole range. */
+#define DEPTH_FAR_TOP 0xFF0000
+#define DEPTH_FAR_STEP 0x2000
+#define DEPTH_FAR_LAYERS 256
+#define DEPTH_OVL_TOP 0x800
+#define DEPTH_OVL_MIN 0x200
+#define DEPTH_2D_TOP 0xFFF000
+#define DEPTH_2D_STEP 0x200 /* W >= 2^20 keeps 16 bits: steps of 256 */
+#define DEPTH_2D_LAYERS 0x7F00
+static int32_t next_layer(RspState *st) {
     if (!st->zseen) {
-        /* a scene with z-buffered geometry keeps its background within a few layers of the far plane;
-         * a 2D screen (menus: the last frame had none) gets the whole range */
-        int c = 4088 - st->sky_layer;
-        if (st->sky_layer < (st->zseen_prev ? 100 : 8178)) st->sky_layer++; /* 100: stay in the sky band, depth_map.h */
-        return c;
+        int k = st->sky_layer;
+        if (st->zseen_prev) {
+            if (k < DEPTH_FAR_LAYERS - 1) st->sky_layer++;
+            return DEPTH_FAR_TOP - k * DEPTH_FAR_STEP;
+        }
+        if (k < DEPTH_2D_LAYERS - 1) st->sky_layer++;
+        return DEPTH_2D_TOP - k * DEPTH_2D_STEP;
     }
-    int c = -st->ovl_layer;
-    if (st->ovl_layer < 4090) st->ovl_layer++;
-    return c;
+    int32_t d = DEPTH_OVL_TOP - st->ovl_layer;
+    if (d > DEPTH_OVL_MIN) st->ovl_layer++;
+    return d;
 }
 
-#define LAYER_NONE 0x7FFFFFFF  /* the game's own projection */
-#define LAYER_DECAL 0x7FFFFFFE /* the game's projection, pulled toward the camera */
 /* N64 decals (ZMODE_DEC: shadows, ground and wall marks) pass the z test when coplanar with what is under them;
- * the DS test is "less" (and "equal" needs bit-identical depth, which differently tessellated polygons do not
- * have). Decals get clip z - D * h instead, h being the model matrix output w (1 / 4, mtx_convert.h): an exact
- * edit of one projection entry, so no rounding differs from the surface under the decal. In z / w that is
- * D / w_n64: 0.25 / w_n64 = 4096 / w_n64 depth steps of 1 / 16384 (14 at 300 units, 2 at 2000), a lift of
- * w_n64 / 80 units. */
-#define DECAL_BIAS 1024 /* D = 0.25 in 20.12 */
+ * the DS test is "less" (and "equal" needs nearly the same depth, which differently tessellated polygons do not
+ * have): the backend pulls them toward the camera (GE_DEPTH_DECAL). */
 static void flush_depth(RspState *st) {
+    if (!st->be->set_depth) return;
     int noz = st->tcache && (!(st->geometry_mode & G_ZBUFFER) || !(st->other_l & Z_CMP)); /* game only */
-    int c = LAYER_NONE;
+    int mode = GE_DEPTH_GAME;
+    int32_t d = 0;
     if (noz) {
-        c = next_layer(st);
+        mode = st->zseen_prev && !st->zseen ? GE_DEPTH_FAR : GE_DEPTH_FLAT;
+        d = next_layer(st);
     } else {
         st->zseen = 1;
-        if (st->tcache && (st->other_l & ZMODE_DEC) == ZMODE_DEC) c = LAYER_DECAL;
+        if (st->tcache && (st->other_l & ZMODE_DEC) == ZMODE_DEC) mode = GE_DEPTH_DECAL;
     }
-    if (c == st->proj_layer_sent) return;
-    int32_t g[16];
-    mtx_ge_proj(st->proj, g);
-    if (c == LAYER_NONE || c == LAYER_DECAL) /* world depth in [-1, 0.97]: the sky band stays behind it */
-        for (int i = 0; i < 4; i++)
-            g[i * 4 + 2] = (int32_t)(((int64_t)g[i * 4 + 2] * DEPTH_A - (int64_t)g[i * 4 + 3] * DEPTH_B) >> 12);
-    if (c == LAYER_DECAL)
-        g[3 * 4 + 2] -= DECAL_BIAS;
-    else if (c != LAYER_NONE)
-        for (int i = 0; i < 4; i++) g[i * 4 + 2] = (int32_t)(((int64_t)g[i * 4 + 3] * c) >> 12);
-    st->be->load_projection(st->be->ctx, g);
-    st->proj_layer_sent = c;
+    if (mode == st->depth_mode_sent && d == st->depth_sent) return;
+    st->be->set_depth(st->be->ctx, mode, d);
+    st->depth_mode_sent = mode, st->depth_sent = d;
 }
 
 /* DS fog for this triangle: z-buffered geometry with a fog render mode only (no-z draws sit on depth layers:
@@ -204,7 +203,7 @@ static int flush_fog(RspState *st) {
     if (!(st->geometry_mode & G_ZBUFFER) || !(st->other_l & Z_CMP)) return 0;
     if (!st->fog_sent) {
         GeFog f;
-        fog_build(st->fog_fm, st->fog_fo, st->fog_color, &f);
+        fog_build(st->fog_fm, st->fog_fo, st->fog_color, st->proj, &f);
         st->be->set_fog(st->be->ctx, &f);
         st->fog_sent = 1;
     }
@@ -444,7 +443,7 @@ static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip
     }
     bind_tile(st, tile, textured);
     st->tex_dirty = 1; /* triangles bind their own tile again */
-    r.z = (int16_t)next_layer(st);
+    r.z = next_layer(st);
     st->be->rect(st->be->ctx, &r);
 }
 
@@ -502,7 +501,6 @@ static void matrix(RspState *st, uint32_t w0, uint32_t w1) {
         int32_t g[16];
         mtx_ge_proj(st->proj, g);
         st->be->load_projection(st->be->ctx, g);
-        st->proj_layer_sent = LAYER_NONE;
     }
 }
 

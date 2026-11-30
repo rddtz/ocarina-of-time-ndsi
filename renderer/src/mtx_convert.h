@@ -16,12 +16,14 @@ void mtx_mul(const int32_t a[16], const int32_t b[16], int32_t out[16]);
 
 /* Raw s16 vertices are sent as v16 (1/4096 scale). The GE truncates clip W to 24 bits (20.12, below
  * 4096.0): with N64 clip units (W up to zFar = 12800) far vertices wrapped into huge spikes. The whole
- * model matrix is scaled down by 1 << MTX_GE_CLIP_SHIFT, a homogeneous scale (x/w, y/w, z/w unchanged). */
+ * model matrix is scaled down by 1 << MTX_GE_CLIP_SHIFT, a homogeneous scale (x/w, y/w, z/w unchanged).
+ * W-buffer depth layout (rsp_decode.c next_layer): the world sits at W < 800 (zFar / 16), backgrounds
+ * drawn before it above, overlays below the near plane (W 0.625, zNear 10 / 16). */
 #define MTX_GE_VTX_SHIFT 12
-#define MTX_GE_CLIP_SHIFT 2
+#define MTX_GE_CLIP_SHIFT 4
 
-/* GE model matrix in 20.12: rows 0-2 carry the vertex scale and the clip scale (s15.16 << 6,
- * saturated); row 3 (translation and w) only the clip scale (s15.16 >> 6, rounded). */
+/* GE model matrix in 20.12: rows 0-2 carry the vertex scale and the clip scale (s15.16 << 4,
+ * saturated); row 3 (translation and w) only the clip scale (s15.16 >> 8, rounded). */
 void mtx_ge_model(const int32_t m[16], int32_t out[16]);
 
 /* GE projection matrix in 20.12: s15.16 >> 4. */

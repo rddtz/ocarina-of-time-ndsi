@@ -5,6 +5,12 @@
 
 enum { GE_CULL_NONE = 0, GE_CULL_FRONT = 1, GE_CULL_BACK = 2 };
 
+/* Depth of the triangles that follow (set_depth). The GE depth-buffers clip W (20.12, below 4096.0).
+ * GAME: as the game's matrices project them. DECAL: pulled toward the camera (same screen position).
+ * FLAT: every vertex at W = d, a draw-order layer (texture mapping turns affine).
+ * FAR: the triangle scaled so its farthest vertex sits at W = d (perspective kept). */
+enum { GE_DEPTH_GAME = 0, GE_DEPTH_DECAL, GE_DEPTH_FLAT, GE_DEPTH_FAR };
+
 /* Final vertex handed to a backend: model-space s16 position, texture
  * coordinates as in the N64 vertex, color after lighting. */
 typedef struct {
@@ -28,10 +34,10 @@ typedef struct {
     int16_t x0, y0, x1, y1; /* DS pixels, x1/y1 exclusive */
     int16_t s[4], t[4];     /* t16 at corners ul, ur, ll, lr */
     uint8_t r, g, b, a;
-    int16_t z;              /* depth, clip z / w in 1/4096 units (draw-order layer) */
+    int32_t z;              /* depth: clip W in 20.12 (W-buffer), the draw-order layer */
 } GeRect;
 
-/* Depth fog for the frame, DS register layout: depth is 15-bit (ndc_z * 0x4000 + 0x3FFF in z-buffer mode),
+/* Depth fog for the frame, DS register layout: depth is 15-bit (clip W in 20.12 >> 9 in W-buffer mode),
  * table entry i applies at offset + (i + 1) * (0x400 >> shift), density 0..127 (127 = fog color). */
 typedef struct {
     uint8_t r, g, b, a; /* fog color, 8-bit */
@@ -59,6 +65,7 @@ typedef struct GeBackend {
      * next set_poly latches */
     void (*set_fog)(void *ctx, const GeFog *f);
     void (*set_poly_fog)(void *ctx, int on);
+    void (*set_depth)(void *ctx, int mode, int32_t d); /* optional: GE_DEPTH_*, d = clip W in 20.12 */
 } GeBackend;
 
 #endif
