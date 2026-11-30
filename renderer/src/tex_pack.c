@@ -13,6 +13,25 @@ static int log_size(int n) {
     return l;
 }
 
+/* Fill the power-of-two padding by repeating the last column and row: the N64 clamps at the tile's edge
+ * (G_TX_CLAMP, or no mask), the DS at the padded size, so stretched UI pieces (magic meter middle, window
+ * borders) would otherwise sample transparent padding. bits: 4, 8 or 16 per texel. */
+static void pad_edges(uint8_t *out, int w, int h, int pw, int ph, int bits) {
+    int row = pw * bits / 8;
+    for (int y = 0; y < h; y++) {
+        uint8_t *r = out + (uint32_t)y * row;
+        for (int x = w; x < pw; x++) {
+            if (bits == 16) r[x * 2] = r[(w - 1) * 2], r[x * 2 + 1] = r[(w - 1) * 2 + 1];
+            else if (bits == 8) r[x] = r[w - 1];
+            else {
+                int v = (r[(w - 1) / 2] >> (((w - 1) & 1) * 4)) & 15;
+                r[x / 2] = (uint8_t)((r[x / 2] & ~(15 << ((x & 1) * 4))) | v << ((x & 1) * 4));
+            }
+        }
+    }
+    for (int y = h; y < ph; y++) memcpy(out + (uint32_t)y * row, out + (uint32_t)(h - 1) * row, (size_t)row);
+}
+
 int tex_pack(const uint8_t *rgba, int w, int h, int format, uint8_t *out, uint32_t cap, TexPacked *info) {
     if (w <= 0 || h <= 0 || w > 1024 || h > 1024) return -1;
     int lw = log_size(w), lh = log_size(h);
@@ -36,6 +55,7 @@ int tex_pack(const uint8_t *rgba, int w, int h, int format, uint8_t *out, uint32
             for (int x = 0; x < w; x++, s += 4) d[x] = (uint8_t)((s[0] >> 5) | (s[3] >> 3) << 3);
         }
     }
+    pad_edges(out, w, h, pw, ph, (int)bpp * 8);
     info->format = (uint8_t)format;
     info->log_w = (uint8_t)lw;
     info->log_h = (uint8_t)lh;
@@ -59,6 +79,7 @@ int tex_pack_indices(const uint8_t *idx, int w, int h, int format, uint8_t *out,
             memcpy(out + (uint32_t)y * pw, s, (size_t)w);
         }
     }
+    pad_edges(out, w, h, pw, ph, format == GE_TEX_PAL16 ? 4 : 8);
     info->format = (uint8_t)format;
     info->log_w = (uint8_t)lw;
     info->log_h = (uint8_t)lh;

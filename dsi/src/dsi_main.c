@@ -85,6 +85,12 @@ int main(void) {
             PortDbgX("bus cycles / 1M loops", rsp_prof_clock() - t0);
         }
     }
+    {
+        /* the 3DS port draws the minimap on its touch screen; until the DSi bottom screen has a panel, keep it
+         * on the top screen like the N64 */
+        extern int gPortMinimapOnBottom;
+        gPortMinimapOnBottom = 0;
+    }
     gViConfigModeType = 0;
     say("Main()");
     Main(0);
