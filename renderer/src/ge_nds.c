@@ -34,10 +34,46 @@ static unsigned sPolyId;
  * DISP_1DOT_DEPTH (bit 13 = 0). */
 #define POLY_FAR_CLIP (1 << 12)
 #define POLY_1DOT_SHOW (1 << 13)
+static int sPolyFog; /* POLY_FOG for the triangles that follow (set_poly_fog) */
 static u32 poly_fmt(int mode, int alpha) {
     u32 cull = mode == GE_CULL_BACK ? POLY_CULL_BACK : mode == GE_CULL_FRONT ? POLY_CULL_FRONT : POLY_CULL_NONE;
     sPolyId = (sPolyId + 1) & 63;
-    return POLY_ALPHA(alpha) | cull | POLY_ID(sPolyId) | POLY_FAR_CLIP | POLY_1DOT_SHOW;
+    return POLY_ALPHA(alpha) | cull | POLY_ID(sPolyId) | POLY_FAR_CLIP | POLY_1DOT_SHOW | (sPolyFog ? POLY_FOG : 0);
+}
+
+/* Fog registers are read while the rendering engine draws, which starts shortly after the VBlank that swaps
+ * in the flushed frame: the frame's fog is latched at glFlush and written right after that VBlank. */
+static GeFog sFogNext, sFogFlushed;
+static int sFogNextOn, sFogFlushedOn;
+
+static void set_fog(void *ctx, const GeFog *f) {
+    (void)ctx;
+    sFogNextOn = f != 0;
+    if (f) sFogNext = *f;
+}
+
+static void set_poly_fog(void *ctx, int on) {
+    (void)ctx;
+    sPolyFog = on;
+}
+
+static void fog_latch(void) {
+    sFogFlushed = sFogNext;
+    sFogFlushedOn = sFogNextOn;
+    sFogNextOn = 0;
+}
+
+static void fog_apply(void) {
+    if (!sFogFlushedOn) {
+        glDisable(GL_FOG);
+        return;
+    }
+    const GeFog *f = &sFogFlushed;
+    /* the N64 blends the fog color only (OoT often gives it alpha 0): keep pixels opaque */
+    GFX_FOG_COLOR = RGB15(f->r >> 3, f->g >> 3, f->b >> 3) | 31u << 16;
+    GFX_FOG_OFFSET = f->offset;
+    for (int i = 0; i < 32; i++) GFX_FOG_TABLE[i] = f->table[i];
+    GFX_CONTROL = (GFX_CONTROL & ~(0xF00 | GL_FOG_ONLY_ALPHA)) | (f->shift << 8) | GL_FOG;
 }
 
 static void load4x4(const int32_t m[16]) {
@@ -136,7 +172,9 @@ static void end_frame(void *ctx) {
         }
     }
     glFlush(GL_TRANS_MANUALSORT); /* translucent polygons in submission order, as the N64 paints them */
+    fog_latch();
     swiWaitForVBlank();
+    fog_apply();
     ge_nds_tex_sync();
     {
         /* the 3D engine starts rendering the swapped list in VBlank (line 215 on hardware): texture VRAM must
@@ -299,6 +337,8 @@ static const GeBackend sBackend = {
     .bind_texture = bind_texture,
     .rect = rect,
     .set_clear = set_clear,
+    .set_fog = set_fog,
+    .set_poly_fog = set_poly_fog,
 };
 
 const GeBackend *ge_nds_backend(void) {

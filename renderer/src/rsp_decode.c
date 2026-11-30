@@ -10,6 +10,7 @@
 #include "rsp_cc.h"
 #include "tex_cache.h"
 #include "tex_pack.h"
+#include "rsp_fog.h"
 
 #define OPCODE(w0) ((uint8_t)((w0) >> 24))
 
@@ -134,9 +135,10 @@ static void flush_model(RspState *st) {
     }
 }
 
-static void flush_poly(RspState *st, int alpha31) {
-    int poly = cull_mode(st->geometry_mode) | alpha31 << 2;
+static void flush_poly(RspState *st, int alpha31, int fog) {
+    int poly = cull_mode(st->geometry_mode) | alpha31 << 2 | fog << 7;
     if (poly != st->poly_sent) {
+        if (st->be->set_poly_fog) st->be->set_poly_fog(st->be->ctx, fog);
         st->be->set_poly(st->be->ctx, poly & 3, alpha31);
         st->poly_sent = poly;
     }
@@ -189,6 +191,20 @@ static void flush_depth(RspState *st) {
         for (int i = 0; i < 4; i++) g[i * 4 + 2] = (int32_t)(((int64_t)g[i * 4 + 3] * c) >> 12);
     st->be->load_projection(st->be->ctx, g);
     st->proj_layer_sent = c;
+}
+
+/* DS fog for this triangle: z-buffered geometry with a fog render mode only (no-z draws sit on depth layers:
+ * sky, HUD, text). The DS has one fog setting per frame: the first fogged triangle's. */
+static int flush_fog(RspState *st) {
+    if (!st->be->set_fog || !fog_poly_wants(st->geometry_mode, st->other_l)) return 0;
+    if (!(st->geometry_mode & G_ZBUFFER) || !(st->other_l & Z_CMP)) return 0;
+    if (!st->fog_sent) {
+        GeFog f;
+        fog_build(st->fog_fm, st->fog_fo, st->fog_color, &f);
+        st->be->set_fog(st->be->ctx, &f);
+        st->fog_sent = 1;
+    }
+    return 1;
 }
 
 static int two_cycle(const RspState *st) {
@@ -313,7 +329,7 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     if ((st->geometry_mode & G_CULL_BOTH) == G_CULL_BOTH) return;
     if (!st->tcache) {
         flush_model(st);
-        flush_poly(st, 31);
+        flush_poly(st, 31, 0);
         st->cnt.tris++;
         st->be->triangle(st->be->ctx, &st->vtx[a].v, &st->vtx[b].v, &st->vtx[c].v);
         return;
@@ -327,7 +343,7 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     flush_model(st);
     flush_depth(st);
     flush_tex(st);
-    flush_poly(st, alpha31);
+    flush_poly(st, alpha31, flush_fog(st));
     st->cnt.tris++;
     PROF_BEGIN_F();
     st->be->triangle(st->be->ctx, va, vb, vc);
@@ -439,6 +455,9 @@ static void moveword(RspState *st, uint32_t w0, uint32_t w1) {
         case G_MW_SEGMENT:
             st->seg[(offset / 4) & 0xF] = w1;
             break;
+        case G_MW_FOG:
+            st->fog_fm = (int16_t)(w1 >> 16), st->fog_fo = (int16_t)w1;
+            break;
         case G_MW_NUMLIGHT: {
             uint32_t n = w1 / 24;
             st->lights.count = (int)(n > RSP_LIGHTS_MAX ? RSP_LIGHTS_MAX : n);
@@ -537,7 +556,7 @@ static void color8(uint32_t w1, uint8_t c[4]) {
 
 /* RDP and texture-related commands. Returns 0 if op is not one of them. */
 static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
-    if (op != G_SETTIMG && op != G_SETCIMG && op != G_SETZIMG && op != G_SETFILLCOLOR) {
+    if (op != G_SETTIMG && op != G_SETCIMG && op != G_SETZIMG && op != G_SETFILLCOLOR && op != G_SETFOGCOLOR) {
         if (++st->shade_stamp == 0) st->shade_stamp = 1; /* 0 marks freshly loaded vertices */
     }
     switch (op) {
@@ -588,6 +607,9 @@ static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
         case G_SETENVCOLOR:
             color8(w1, st->env);
             return 1;
+        case G_SETFOGCOLOR:
+            color8(w1, st->fog_color);
+            return 1;
         case G_SETFILLCOLOR: {
             uint32_t c = w1 & 0xFFFF;
             st->fill[0] = (uint8_t)(((c >> 11) << 3) | ((c >> 11) >> 2));
@@ -630,6 +652,7 @@ static int ignored(uint8_t op) {
 int rsp_run(RspState *st, const Gfx *dl) {
     st->zseen_prev = st->zseen; /* one run per frame */
     st->zseen = 0, st->sky_layer = 0, st->ovl_layer = 0;
+    st->fog_sent = 0;
     PROF_BEGIN();
     int r = rsp_run_inner(st, dl);
     PROF_END(st, PROF_DL);
