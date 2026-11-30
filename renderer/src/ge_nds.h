@@ -13,5 +13,7 @@ void ge_nds_tex_sync(void);
 int ge_nds_queue_dropped(void);
 /* peak polygon RAM, peak vertex RAM, overflowed frames since the last call */
 void ge_nds_ram_take(unsigned out[3]);
+/* latest scanline seen at the end of the VBlank texture copy since the last call */
+unsigned ge_nds_sync_line_take(void);
 
 #endif

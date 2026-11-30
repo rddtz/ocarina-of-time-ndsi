@@ -120,6 +120,10 @@ void PortGfx_RunTask(OSTask *task) {
             PortDbgX(" poly ram peak", g[0]);
             PortDbgX(" vtx ram peak", g[1]);
             PortDbgX(" ram overflows", g[2]);
+            {
+                extern unsigned ge_nds_sync_line_take(void);
+                PortDbgX(" tex sync line", ge_nds_sync_line_take());
+            }
         }
         PortDbgX(" errors", gfx_error_count());
         PortDbgX(" tex miss", misses);
