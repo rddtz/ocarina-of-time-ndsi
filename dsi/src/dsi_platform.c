@@ -126,9 +126,27 @@ static volatile u32 sVBlanks;
 static void on_vblank(void) {
     sVBlanks++;
 }
+/* 32-bit cycle counter: timer 2 at the bus clock (33.5 MHz) cascading into timer 3 */
+static uint32_t prof_clock(void) {
+    u16 hi, lo;
+    do {
+        hi = TIMER_DATA(3);
+        lo = TIMER_DATA(2);
+    } while (hi != TIMER_DATA(3));
+    return ((uint32_t)hi << 16) | lo;
+}
+
 void dsi_pace_init(void) {
+    extern uint32_t (*rsp_prof_clock)(void);
     irqSet(IRQ_VBLANK, on_vblank);
     irqEnable(IRQ_VBLANK);
+    TIMER_CR(2) = 0;
+    TIMER_CR(3) = 0;
+    TIMER_DATA(2) = 0;
+    TIMER_DATA(3) = 0;
+    TIMER_CR(3) = TIMER_ENABLE | TIMER_CASCADE;
+    TIMER_CR(2) = TIMER_ENABLE | TIMER_DIV_1;
+    rsp_prof_clock = prof_clock;
 }
 void dsi_pace(int rate) {
     static u32 last;

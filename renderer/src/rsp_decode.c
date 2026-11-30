@@ -11,6 +11,14 @@
 
 #define OPCODE(w0) ((uint8_t)((w0) >> 24))
 
+uint32_t (*rsp_prof_clock)(void);
+static int rsp_run_inner(RspState *st, const Gfx *dl);
+#define PROF_BEGIN() uint32_t prof_t0 = rsp_prof_clock ? rsp_prof_clock() : 0
+#define PROF_END(st, k) \
+    do { \
+        if (rsp_prof_clock) (st)->cnt.prof[k] += rsp_prof_clock() - prof_t0; \
+    } while (0)
+
 /* DSi game build: segment addresses carry 0xF in the top nibble (tools/mkvrom.py); RAM pointers
  * (0x02xxxxxx, ITCM 0x01FF8000) are used as they are. Untagged 0x0Yxxxxxx is still a segment
  * address, as in hand-built display lists. Mirrors game/port/include/segmented_address.h. */
@@ -45,6 +53,7 @@ void rsp_init(RspState *st, const GeBackend *be, RspResolve resolve) {
     st->model_dirty = 1;
     st->poly_sent = -1;
     st->tex_dirty = 1;
+    st->shade_stamp = 1;
 }
 
 static void *resolve(RspState *st, uint32_t w1) {
@@ -75,6 +84,8 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
     for (uint32_t i = 0; i < n; i++) {
         const Vtx_t *s = &src[i].v;
         RspVtx *d = &st->vtx[end - n + i];
+        d->stamp = 0;
+        st->cnt.vtx_loaded++;
         d->v.x = s->ob[0];
         d->v.y = s->ob[1];
         d->v.z = s->ob[2];
@@ -141,7 +152,9 @@ static void bind_tile(RspState *st, int tile, int want) {
 static void flush_tex(RspState *st) {
     if (!st->tex_dirty) return;
     st->tex_dirty = 0;
+    PROF_BEGIN();
     bind_tile(st, st->tex_tile, st->tex_on && cc_uses_texture(st->combine, two_cycle(st)));
+    PROF_END(st, PROF_TEX);
 }
 
 /* N64 s10.5 texture coordinate -> DS t16 (12.4 texels) for one axis of the render tile. */
@@ -154,18 +167,35 @@ static int16_t tex_coord(int16_t tc, uint16_t scale, uint8_t shift, uint16_t ul)
     return (int16_t)(s < -32768 ? -32768 : s > 32767 ? 32767 : s);
 }
 
-static void shade_vtx(const RspState *st, const GeVtx *src, int two, GeVtx *out) {
+static void shade_vtx(RspState *st, const GeVtx *src, int two, GeVtx *out) {
     const RdpTile *tile = &st->rdp.tile[st->tex_tile & 7];
-    CcInputs in;
-    uint8_t c[4];
+    uint8_t shade[4] = {src->r, src->g, src->b, src->a}, c[4];
+    if (st->prog_stamp != st->shade_stamp) { /* the combiner only changes with the state */
+        CcInputs in;
+        for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i];
+        in.prim_lod = st->prim_lod;
+        cc_compile(st->combine, two, &in, &st->prog);
+        st->cnt.prog_compiles++;
+        st->prog_stamp = st->shade_stamp;
+    }
     *out = *src;
-    in.shade[0] = src->r, in.shade[1] = src->g, in.shade[2] = src->b, in.shade[3] = src->a;
-    for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i];
-    in.prim_lod = st->prim_lod;
-    cc_eval(st->combine, two, &in, c);
+    cc_run(&st->prog, shade, c);
     out->r = c[0], out->g = c[1], out->b = c[2], out->a = c[3];
     out->s = tex_coord(src->s, st->tex_sc, tile->shifts, tile->uls);
     out->t = tex_coord(src->t, st->tex_tc, tile->shiftt, tile->ult);
+}
+
+/* a vertex is shaded once per state: triangles sharing it reuse the result */
+static const GeVtx *shaded(RspState *st, uint32_t i) {
+    RspVtx *r = &st->vtx[i];
+    if (r->stamp != st->shade_stamp) {
+        PROF_BEGIN();
+        st->cnt.shades++;
+        shade_vtx(st, &r->v, two_cycle(st), &r->shaded);
+        r->stamp = st->shade_stamp;
+        PROF_END(st, PROF_SHADE);
+    }
+    return &r->shaded;
 }
 
 static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
@@ -182,18 +212,17 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         st->be->triangle(st->be->ctx, &st->vtx[a].v, &st->vtx[b].v, &st->vtx[c].v);
         return;
     }
-    int two = two_cycle(st);
-    GeVtx v[3];
-    shade_vtx(st, &st->vtx[a].v, two, &v[0]);
-    int alpha31 = v[0].a >> 3;
+    const GeVtx *va = shaded(st, a);
+    int alpha31 = va->a >> 3;
     if (!alpha31) return; /* DS alpha 0 draws wireframe; the N64 polygon is invisible */
-    shade_vtx(st, &st->vtx[b].v, two, &v[1]);
-    shade_vtx(st, &st->vtx[c].v, two, &v[2]);
+    const GeVtx *vb = shaded(st, b), *vc = shaded(st, c);
     flush_model(st);
     flush_tex(st);
     flush_poly(st, alpha31);
     st->cnt.tris++;
-    st->be->triangle(st->be->ctx, &v[0], &v[1], &v[2]);
+    PROF_BEGIN();
+    st->be->triangle(st->be->ctx, va, vb, vc);
+    PROF_END(st, PROF_GE);
 }
 
 static uint32_t cycle_type(const RspState *st) {
@@ -370,6 +399,9 @@ static void color8(uint32_t w1, uint8_t c[4]) {
 
 /* RDP and texture-related commands. Returns 0 if op is not one of them. */
 static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
+    if (op != G_SETTIMG && op != G_SETCIMG && op != G_SETZIMG && op != G_SETFILLCOLOR) {
+        if (++st->shade_stamp == 0) st->shade_stamp = 1; /* 0 marks freshly loaded vertices */
+    }
     switch (op) {
         case G_TEXTURE:
             st->tex_sc = (uint16_t)(w1 >> 16);
@@ -449,6 +481,13 @@ static int ignored(uint8_t op) {
 }
 
 int rsp_run(RspState *st, const Gfx *dl) {
+    PROF_BEGIN();
+    int r = rsp_run_inner(st, dl);
+    PROF_END(st, PROF_DL);
+    return r;
+}
+
+static int rsp_run_inner(RspState *st, const Gfx *dl) {
     const Gfx *stack[RSP_DL_DEPTH];
     int depth = 0;
     const Gfx *pc = dl;
@@ -459,23 +498,35 @@ int rsp_run(RspState *st, const Gfx *dl) {
         uint8_t op = OPCODE(w0);
         pc++;
         switch (op) {
-            case G_VTX:
+            case G_VTX: {
+                PROF_BEGIN();
                 load_vertices(st, w0, w1);
+                PROF_END(st, PROF_VTX);
                 break;
-            case G_TRI1:
+            }
+            case G_TRI1: {
+                PROF_BEGIN();
                 tri_word(st, w0);
+                PROF_END(st, PROF_TRI);
                 break;
+            }
             case G_TRI2:
-            case G_QUAD:
+            case G_QUAD: {
+                PROF_BEGIN();
                 tri_word(st, w0);
                 tri_word(st, w1);
+                PROF_END(st, PROF_TRI);
                 break;
+            }
             case G_MOVEWORD:
                 moveword(st, w0, w1);
                 break;
-            case G_MTX:
+            case G_MTX: {
+                PROF_BEGIN();
                 matrix(st, w0, w1);
+                PROF_END(st, PROF_MTX);
                 break;
+            }
             case G_POPMTX:
                 pop_matrix(st, w1);
                 break;

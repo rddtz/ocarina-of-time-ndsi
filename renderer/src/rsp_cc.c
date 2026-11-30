@@ -21,79 +21,107 @@ static void unpack(uint64_t cm, int cycle, CcCycle *k) {
     }
 }
 
-typedef struct {
-    const CcInputs *in;
-    const uint8_t *comb; /* COMBINED, rgba */
-} CcSrc;
-
-/* Sources 0-5, shared by every RGB and alpha slot; ch 3 is alpha. */
-static int src(const CcSrc *s, int m, int ch) {
-    switch (m) {
-        case G_CCMUX_COMBINED: return s->comb[ch];
-        case G_CCMUX_TEXEL0:
-        case G_CCMUX_TEXEL1: return 255;
-        case G_CCMUX_PRIMITIVE: return s->in->prim[ch];
-        case G_CCMUX_SHADE: return s->in->shade[ch];
-        case G_CCMUX_ENVIRONMENT: return s->in->env[ch];
-        default: return 0;
-    }
-}
-
-static int rgb_ad(const CcSrc *s, int m, int ch) {
-    return m == G_CCMUX_1 ? 255 : m <= 5 ? src(s, m, ch) : 0;
-}
-
-static int rgb_c(const CcSrc *s, int m, int ch) {
-    if (m <= 5) return src(s, m, ch);
-    switch (m) {
-        case G_CCMUX_COMBINED_ALPHA: return s->comb[3];
-        case G_CCMUX_TEXEL0_ALPHA:
-        case G_CCMUX_TEXEL1_ALPHA: return 255;
-        case G_CCMUX_PRIMITIVE_ALPHA: return s->in->prim[3];
-        case G_CCMUX_SHADE_ALPHA: return s->in->shade[3];
-        case G_CCMUX_ENV_ALPHA: return s->in->env[3];
-        case G_CCMUX_PRIM_LOD_FRAC: return s->in->prim_lod;
-        default: return 0; /* LOD_FRACTION, K5, 0 */
-    }
-}
-
-static int alpha_abd(const CcSrc *s, int m) {
-    return m == G_ACMUX_1 ? 255 : m <= 5 ? src(s, m, 3) : 0;
-}
-
-static int alpha_c(const CcSrc *s, int m) {
-    if (m == G_ACMUX_PRIM_LOD_FRAC) return s->in->prim_lod;
-    return m >= 1 && m <= 5 ? src(s, m, 3) : 0;
-}
-
 static uint8_t lerp(int a, int b, int c, int d) {
     int v = (a - b) * c;
     v = (v >= 0 ? v + 127 : v - 127) / 255 + d;
     return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
 }
 
-static void cycle(uint64_t cm, int n, const CcSrc *s, uint8_t out[4]) {
-    CcCycle k;
-    unpack(cm, n, &k);
-    for (int ch = 0; ch < 3; ch++) {
-        int a = k.a <= 5 ? src(s, k.a, ch) : k.a == G_CCMUX_1 ? 255 : 0;
-        int b = k.b <= 5 ? src(s, k.b, ch) : 0;
-        out[ch] = lerp(a, b, rgb_c(s, k.c, ch), rgb_ad(s, k.d, ch));
+/* --- compiled form: slots resolved once per state --- */
+typedef struct {
+    uint8_t kind, val;
+} Slot;
+
+static Slot k_const(int v) {
+    Slot r = {CC_CONST, (uint8_t)v};
+    return r;
+}
+static Slot k_ch(int kind, int ch) {
+    Slot r = {(uint8_t)kind, (uint8_t)ch};
+    return r;
+}
+
+/* sources 0-5 for channel ch (3 = alpha) */
+static Slot slot_src(const CcInputs *in, int m, int ch) {
+    switch (m) {
+        case G_CCMUX_COMBINED: return k_ch(CC_COMB, ch);
+        case G_CCMUX_TEXEL0:
+        case G_CCMUX_TEXEL1: return k_const(255);
+        case G_CCMUX_PRIMITIVE: return k_const(in->prim[ch]);
+        case G_CCMUX_SHADE: return k_ch(CC_SHADE, ch);
+        case G_CCMUX_ENVIRONMENT: return k_const(in->env[ch]);
+        default: return k_const(0);
     }
-    out[3] = lerp(alpha_abd(s, k.aa), alpha_abd(s, k.ab), alpha_c(s, k.ac), alpha_abd(s, k.ad));
+}
+
+static Slot slot_rgb(const CcInputs *in, int role, int m, int ch) {
+    if (role == 2) { /* c */
+        if (m <= 5) return slot_src(in, m, ch);
+        switch (m) {
+            case G_CCMUX_COMBINED_ALPHA: return k_ch(CC_COMB, 3);
+            case G_CCMUX_TEXEL0_ALPHA:
+            case G_CCMUX_TEXEL1_ALPHA: return k_const(255);
+            case G_CCMUX_PRIMITIVE_ALPHA: return k_const(in->prim[3]);
+            case G_CCMUX_SHADE_ALPHA: return k_ch(CC_SHADE, 3);
+            case G_CCMUX_ENV_ALPHA: return k_const(in->env[3]);
+            case G_CCMUX_PRIM_LOD_FRAC: return k_const(in->prim_lod);
+            default: return k_const(0);
+        }
+    }
+    if (m <= 5) return slot_src(in, m, ch);
+    return k_const(role != 1 && m == G_CCMUX_1 ? 255 : 0); /* a, d: 1; b: 0 */
+}
+
+static Slot slot_alpha(const CcInputs *in, int role, int m) {
+    if (role == 2) {
+        if (m == G_ACMUX_PRIM_LOD_FRAC) return k_const(in->prim_lod);
+        return m >= 1 && m <= 5 ? slot_src(in, m, 3) : k_const(0);
+    }
+    if (m == G_ACMUX_1) return k_const(255);
+    return m <= 5 ? slot_src(in, m, 3) : k_const(0);
+}
+
+void cc_compile(uint64_t combine, int two_cycle, const CcInputs *in, CcProg *p) {
+    p->two_cycle = (uint8_t)(two_cycle != 0);
+    for (int n = 0; n <= p->two_cycle; n++) {
+        CcCycle k;
+        unpack(combine, n, &k);
+        int rgb[4] = {k.a, k.b, k.c, k.d}, alp[4] = {k.aa, k.ab, k.ac, k.ad};
+        for (int ch = 0; ch < 4; ch++)
+            for (int r = 0; r < 4; r++) {
+                Slot sl = ch < 3 ? slot_rgb(in, r, rgb[r], ch) : slot_alpha(in, r, alp[r]);
+                p->kind[n][ch][r] = sl.kind;
+                p->val[n][ch][r] = sl.val;
+            }
+    }
+}
+
+static inline int get(const CcProg *p, int n, int ch, int r, const uint8_t *shade, const uint8_t *comb) {
+    int v = p->val[n][ch][r];
+    switch (p->kind[n][ch][r]) {
+        case CC_SHADE: return shade[v];
+        case CC_COMB: return comb[v];
+        default: return v;
+    }
+}
+
+void cc_run(const CcProg *p, const uint8_t shade[4], uint8_t out_rgba[4]) {
+    static const uint8_t zero[4] = {0, 0, 0, 0};
+    uint8_t first[4];
+    uint8_t *dst = p->two_cycle ? first : out_rgba;
+    for (int ch = 0; ch < 4; ch++)
+        dst[ch] = lerp(get(p, 0, ch, 0, shade, zero), get(p, 0, ch, 1, shade, zero), get(p, 0, ch, 2, shade, zero),
+                       get(p, 0, ch, 3, shade, zero));
+    if (!p->two_cycle) return;
+    for (int ch = 0; ch < 4; ch++)
+        out_rgba[ch] = lerp(get(p, 1, ch, 0, shade, first), get(p, 1, ch, 1, shade, first),
+                            get(p, 1, ch, 2, shade, first), get(p, 1, ch, 3, shade, first));
 }
 
 void cc_eval(uint64_t combine, int two_cycle, const CcInputs *in, uint8_t out_rgba[4]) {
-    static const uint8_t zero[4] = {0, 0, 0, 0};
-    uint8_t first[4];
-    CcSrc s = {in, zero};
-    cycle(combine, 0, &s, first);
-    if (!two_cycle) {
-        for (int i = 0; i < 4; i++) out_rgba[i] = first[i];
-        return;
-    }
-    s.comb = first;
-    cycle(combine, 1, &s, out_rgba);
+    CcProg p;
+    cc_compile(combine, two_cycle, in, &p);
+    cc_run(&p, in->shade, out_rgba);
 }
 
 static int is_tex(int m) {

@@ -15,6 +15,8 @@ static int update_rate(void) {
     return gRegEditor ? *(short *)((char *)gRegEditor + 0x14 + 126 * 2) : 3;
 }
 
+static u32 sRenderTicks, sGameTicks; /* OSTime units (46.875 MHz) */
+
 void PortGfx_RunTask(OSTask *task) {
     static int sInit;
     static unsigned sFrames;
@@ -27,10 +29,17 @@ void PortGfx_RunTask(OSTask *task) {
         extern int ge_nds_dump_rects;
         if (sFrames == 400) ge_nds_dump_rects = 24;
     }
-    gfx_start_frame();
-    gfx_run((union Gfx *)task->t.data_ptr);
-    gfx_end_frame(); /* waits for VBlank */
-    dsi_pace(update_rate());
+    {
+        static u64 sLastEnd;
+        u64 t0 = osGetTime();
+        if (sLastEnd) sGameTicks += (u32)(t0 - sLastEnd);
+        gfx_start_frame();
+        gfx_run((union Gfx *)task->t.data_ptr);
+        sRenderTicks += (u32)(osGetTime() - t0);
+        gfx_end_frame(); /* waits for VBlank */
+        dsi_pace(update_rate());
+        sLastEnd = osGetTime();
+    }
     if ((++sFrames % 60) == 1) {
         unsigned hits, misses, fails;
         gfx_tex_stats(&hits, &misses, &fails);
@@ -38,6 +47,27 @@ void PortGfx_RunTask(OSTask *task) {
         unsigned vbl = dsi_vblank_count();
         PortDbgX("gfx frame", sFrames);
         PortDbgX(" vblanks/60 frames", vbl - sLastVbl); /* 180 = full N64 speed (20 updates/s) */
+        PortDbgX(" render us/frame", sRenderTicks / 47 / 60);
+        PortDbgX(" game us/frame", sGameTicks / 47 / 60);
+        sRenderTicks = sGameTicks = 0;
+        {
+            unsigned pr[7]; /* bus cycles over 60 frames -> us per frame: / 33.5 / 60 */
+            gfx_prof_take(pr);
+            PortDbgX("  vtx us", pr[0] / 2010);
+            PortDbgX("  tri us", pr[1] / 2010);
+            PortDbgX("  tex us", pr[2] / 2010);
+            PortDbgX("  mtx us", pr[3] / 2010);
+            PortDbgX("  list us", pr[4] / 2010);
+            PortDbgX("  shade us", pr[5] / 2010);
+            PortDbgX("  ge us", pr[6] / 2010);
+            {
+                unsigned n[3];
+                gfx_counts_take(n);
+                PortDbgX("  shades/frame", n[0] / 60);
+                PortDbgX("  vtx/frame", n[1] / 60);
+                PortDbgX("  cc compiles/frame", n[2] / 60);
+            }
+        }
         sLastVbl = vbl;
         PortDbgX(" tris", gfx_tri_count());
         PortDbgX(" errors", gfx_error_count());

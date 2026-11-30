@@ -69,7 +69,11 @@ NDS_SRCS  := $(wildcard $(ROOT)/dsi/src/*.c) $(REND_SRCS)
 # DSi glue that needs the game's headers (ultra64 types) compiles in the game world
 GLUE_SRCS := $(wildcard $(ROOT)/dsi/src/game/*.c)
 GLUE_OBJS := $(patsubst $(ROOT)/%.c,$(BUILD)/glue/%.o,$(GLUE_SRCS))
-NDS_OBJS  := $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.o,$(NDS_SRCS))
+# the renderer's per-vertex/per-triangle code runs from ITCM (32K, no wait states) in ARM mode:
+# calico's ds9.ld places files named *.itcm.* there
+REND_HOT  := $(addprefix $(REND)/src/,rsp_decode.c rsp_cc.c ge_nds.c rsp_light.c mtx_convert.c)
+NDS_OBJS  := $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.o,$(filter-out $(REND_HOT),$(NDS_SRCS))) \
+             $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.itcm.o,$(REND_HOT))
 OBJS      := $(GAME_OBJS) $(NDS_OBJS) $(GLUE_OBJS)
 
 .PHONY: all clean
@@ -86,6 +90,10 @@ $(BUILD)/game/%.o: $(GAME)/%.c
 $(BUILD)/glue/%.o: $(ROOT)/%.c
 	@mkdir -p $(dir $@)
 	@$(CC) $(GAME_CFLAGS) -I$(REND)/include -MMD -MP -c -o $@ $< || (echo "FAIL: $<" && false)
+
+$(BUILD)/nds/%.itcm.o: $(ROOT)/%.c
+	@mkdir -p $(dir $@)
+	@$(CC) $(NDS_CFLAGS) -marm -O2 -MMD -MP -c -o $@ $< || (echo "FAIL: $<" && false)
 
 $(BUILD)/nds/%.o: $(ROOT)/%.c
 	@mkdir -p $(dir $@)

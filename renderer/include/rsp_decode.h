@@ -5,6 +5,7 @@
 #include "n64_gbi.h"
 #include "ge_backend.h"
 #include "rdp_tex.h"
+#include "rsp_cc.h"
 
 #define RSP_VTX_MAX 64
 #define RSP_DL_DEPTH 10
@@ -18,7 +19,13 @@ enum { RSP_OK = 0, RSP_ERR_DEPTH, RSP_ERR_LOOP };
 /* Maps a display-list address word to a pointer; NULL if unresolvable. */
 typedef void *(*RspResolve)(uint32_t w1, const uintptr_t seg[16]);
 
+enum { PROF_VTX, PROF_TRI, PROF_TEX, PROF_MTX, PROF_DL, PROF_SHADE, PROF_GE, PROF_N };
+/* optional cycle clock for profiling (DSi build: a hardware timer); NULL = off */
+extern uint32_t (*rsp_prof_clock)(void);
+
 typedef struct {
+    uint32_t prof[PROF_N];
+    uint32_t shades, vtx_loaded, prog_compiles;
     uint32_t tris, tris_oob, mtx_pop_empty, unknown_ops, bad_addr;
     uint8_t unknown_seen[32]; /* bitmap of unknown opcodes, one warning each */
 } RspCounters;
@@ -26,6 +33,8 @@ typedef struct {
 typedef struct {
     GeVtx v;
     int8_t nx, ny, nz; /* normal, valid when lighting was on at load time */
+    GeVtx shaded;      /* v after the combiner and texture coordinates, valid while stamp == shade_stamp */
+    uint32_t stamp;
 } RspVtx;
 
 typedef struct {
@@ -63,6 +72,9 @@ typedef struct {
     uint8_t prim[4], env[4], fill[4], prim_lod;
     uint64_t combine;            /* G_SETCOMBINE: (w0 & 0xFFFFFF) << 32 | w1 */
     int tex_dirty;
+    uint32_t shade_stamp;        /* bumped by any state change that affects shaded vertices */
+    CcProg prog;                 /* combiner compiled for the current state */
+    uint32_t prog_stamp;
     uint32_t cimg, zimg;         /* G_SETCIMG / G_SETZIMG addresses as given */
     struct TexCache *tcache;     /* NULL: no textures, no combiner (M1a) */
     const GeTex *tex_bound;

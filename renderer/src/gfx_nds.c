@@ -55,3 +55,16 @@ void gfx_tex_stats(unsigned *hits, unsigned *misses, unsigned *fails) {
     *misses = sTex.stats.misses;
     *fails = sTex.stats.fails + (unsigned)ge_nds_queue_dropped();
 }
+
+/* cycles per category since the last call (rsp_decode.h PROF_*), then reset */
+void gfx_prof_take(unsigned out[7]) {
+    for (int i = 0; i < PROF_N && i < 7; i++) {
+        out[i] = sRsp.cnt.prof[i];
+        sRsp.cnt.prof[i] = 0;
+    }
+}
+
+void gfx_counts_take(unsigned out[3]) {
+    out[0] = sRsp.cnt.shades, out[1] = sRsp.cnt.vtx_loaded, out[2] = sRsp.cnt.prog_compiles;
+    sRsp.cnt.shades = sRsp.cnt.vtx_loaded = sRsp.cnt.prog_compiles = 0;
+}
