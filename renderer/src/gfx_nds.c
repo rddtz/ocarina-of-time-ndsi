@@ -2,6 +2,7 @@
 #include "gfx_nds.h"
 #include "rsp_decode.h"
 #include "tex_cache.h"
+#include "tex_decode.h"
 #include "ge_nds.h"
 
 static RspState sRsp;
@@ -9,6 +10,7 @@ static TexCache sTex;
 static unsigned sTris;
 
 void gfx_init(void) {
+    tex_swap64 = 1; /* game assets: C u64 arrays in ARM byte order */
     ge_nds_init();
     rsp_init(&sRsp, ge_nds_backend(), rsp_resolve_dsi);
     tex_cache_init(&sTex, ge_nds_backend());

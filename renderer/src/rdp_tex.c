@@ -68,7 +68,7 @@ void rdp_load_tlut(RdpTex *t, uint32_t w0, uint32_t w1) {
     uint32_t count = F(w1, 14, 10) + 1;
     const uint8_t *s = t->img;
     if (!s) return;
-    for (uint32_t i = 0; i < count && dest + i < 256; i++) t->tlut[dest + i] = (uint16_t)((s[i * 2] << 8) | s[i * 2 + 1]);
+    for (uint32_t i = 0; i < count && dest + i < 256; i++) t->tlut[dest + i] = (uint16_t)((tex_byte(s + i * 2) << 8) | tex_byte(s + i * 2 + 1));
     t->tlut_gen++;
 }
 

@@ -10,6 +10,12 @@ static uint8_t s3(uint32_t v) {
     return (uint8_t)((v << 5) | (v << 2) | (v >> 1));
 }
 
+int tex_swap64; /* DSi game build: asset textures are C u64 arrays, byte i of the N64 data is at i ^ 7 */
+
+uint8_t tex_byte(const uint8_t *p) {
+    return tex_swap64 ? *(const uint8_t *)((uintptr_t)p ^ 7u) : *p;
+}
+
 static void rgba5551(uint16_t c, uint8_t *o) {
     o[0] = s5(c >> 11);
     o[1] = s5((c >> 6) & 31);
@@ -43,32 +49,32 @@ int tex_decode_rgba8888(const TexDesc *d, uint8_t *out, uint32_t out_texels) {
         const uint8_t *row = d->addr + y * d->line_bytes;
         for (uint32_t x = 0; x < d->width; x++, out += 4) {
             const uint8_t *p = row + x * bits / 8;
-            uint32_t nib = (x & 1) ? (p[0] & 15) : (p[0] >> 4);
+            uint32_t nib = (x & 1) ? (tex_byte(p) & 15) : (tex_byte(p) >> 4);
             switch (d->fmt) {
                 case G_IM_FMT_RGBA:
                     if (bits == 16) {
-                        rgba5551((uint16_t)((p[0] << 8) | p[1]), out);
+                        rgba5551((uint16_t)((tex_byte(p) << 8) | tex_byte(p + 1)), out);
                     } else {
-                        out[0] = p[0], out[1] = p[1], out[2] = p[2], out[3] = p[3];
+                        out[0] = tex_byte(p), out[1] = tex_byte(p + 1), out[2] = tex_byte(p + 2), out[3] = tex_byte(p + 3);
                     }
                     break;
                 case G_IM_FMT_CI:
-                    rgba5551(d->tlut[bits == 4 ? nib : p[0]], out);
+                    rgba5551(d->tlut[bits == 4 ? nib : tex_byte(p)], out);
                     break;
                 case G_IM_FMT_IA:
                     if (bits == 4) {
                         gray(s3(nib >> 1), (nib & 1) ? 255 : 0, out);
                     } else if (bits == 8) {
-                        gray((uint8_t)((p[0] >> 4) * 17), (uint8_t)((p[0] & 15) * 17), out);
+                        gray((uint8_t)((tex_byte(p) >> 4) * 17), (uint8_t)((tex_byte(p) & 15) * 17), out);
                     } else {
-                        gray(p[0], p[1], out);
+                        gray(tex_byte(p), tex_byte(p + 1), out);
                     }
                     break;
                 default: /* G_IM_FMT_I: intensity is also alpha, as gfx_pc.c */
                     if (bits == 4) {
                         gray((uint8_t)(nib * 17), (uint8_t)(nib * 17), out);
                     } else {
-                        gray(p[0], p[0], out);
+                        gray(tex_byte(p), tex_byte(p), out);
                     }
                     break;
             }
