@@ -4,6 +4,9 @@
 #include "tex_cache.h"
 #include "tex_decode.h"
 #include "ge_nds.h"
+#include <string.h>
+#include "tex_pack.h"
+#include "tex_quant.h"
 
 static RspState sRsp __attribute__((section(".sbss")));
 static TexCache sTex;
@@ -18,7 +21,73 @@ void gfx_init(void) {
     rsp_set_tex_cache(&sRsp, &sTex);
 }
 
+/* Framebuffer capture for the game's PreRender (pause background). The DS captures the 3D output of the
+ * requesting frame into bank D (ge_nds_capture_arm), textures keeping out of it for that frame and the next.
+ * The image is then reduced to a 256-color 256x192 texture (48K of VRAM instead of the 128K bank) and the
+ * game's copy-back rects sample it (rsp_decode.c draw_cap_rect). */
+static const void *sCapReq;
+static uint32_t sCapReqBytes;
+static int sCapState; /* 0 none, 1 capturing, 2 image ready */
+static int sCapIdle;  /* frames since one drew the capture */
+static uint8_t sCapIdx[256 * 192] __attribute__((aligned(4)));
+static uint16_t sCapPal[256] __attribute__((aligned(4)));
+
+void gfx_capture_request(const void *dst, unsigned bytes) {
+    sCapReq = dst;
+    sCapReqBytes = bytes;
+}
+
+static void capture_frame(void) {
+    uint32_t full = (uint32_t)ge_nds_vram_banks * 128u * 1024u;
+    if (sCapReq) {
+        sRsp.cap_addr = sCapReq;
+        sRsp.cap_bytes = sCapReqBytes;
+        sRsp.cap_tex = 0;
+        sCapReq = 0;
+        sCapIdle = 0;
+        sCapState = 0;
+        if (full > GE_NDS_CAP_VRAM_OFF) {
+            tex_cache_set_limit(&sTex, GE_NDS_CAP_VRAM_OFF);
+            ge_nds_capture_arm();
+            sCapState = 1;
+        }
+    } else if (sCapState == 1) {
+        const uint16_t *px = ge_nds_capture_pixels();
+        if (px) {
+            tex_quant_bgr555_pal256(px, 256 * 192, sCapIdx, sCapPal);
+            ge_nds_capture_release();
+            tex_cache_set_limit(&sTex, full);
+            sCapState = 2;
+        }
+    }
+    if (sCapState == 2) {
+        /* kept in the cache while drawn; uploaded again if it was evicted */
+        TexKey k;
+        memset(&k, 0, sizeof k);
+        k.addr = sCapIdx;
+        k.w = 256, k.h = 192;
+        k.fmt = 0xF0; /* not an N64 format */
+        const GeTex *t = tex_cache_find(&sTex, &k);
+        if (!t) {
+            TexPacked p = {.format = GE_TEX_PAL256, .log_w = 5, .log_h = 5, .bytes = sizeof sCapIdx};
+            t = tex_cache_put(&sTex, &k, sCapIdx, &p, sCapPal, sizeof sCapPal, 0);
+        }
+        sRsp.cap_tex = t;
+    }
+    if (sRsp.cap_addr && sCapState != 1) {
+        /* released when the game stops drawing it */
+        sCapIdle = sRsp.cap_rects ? 0 : sCapIdle + 1;
+        if (sCapIdle > 2) {
+            sRsp.cap_addr = 0;
+            sRsp.cap_tex = 0;
+            sCapState = 0;
+        }
+    }
+    sRsp.cap_rects = 0;
+}
+
 void gfx_start_frame(void) {
+    capture_frame();
     /* cache entries may have been reused since the last frame */
     sRsp.tex_bound_valid = 0;
     sRsp.tex_dirty = 1;

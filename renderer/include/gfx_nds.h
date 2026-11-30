@@ -16,6 +16,8 @@ unsigned gfx_error_count(void); /* bad addresses, out-of-range indices, unknown 
 void gfx_counts_take(unsigned out[3]); /* shaded vertices, loaded vertices, combiner compiles */
 void gfx_prof_take(unsigned out[7]); /* vtx, tri, tex, mtx, whole list, shade, ge; cycles */
 void gfx_tex_fail_detail(unsigned *decode, unsigned *pack, unsigned *vram);
+/* the frame being built is captured; rects textured from [dst, dst + bytes) show the capture afterwards */
+void gfx_capture_request(const void *dst, unsigned bytes);
 void gfx_tex_stats(unsigned *hits, unsigned *misses, unsigned *fails); /* totals since gfx_init */
 
 #endif

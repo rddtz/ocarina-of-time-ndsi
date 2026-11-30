@@ -93,6 +93,11 @@ typedef struct {
     uint8_t fog_color[4];        /* G_SETFOGCOLOR */
     int16_t fog_fm, fog_fo;      /* G_MW_FOG: alpha = ndc_z * fm + fo */
     int fog_sent;                /* the frame's fog went to the backend (first fogged triangle) */
+    /* framebuffer capture (PreRender fbufSave): rects textured from [cap_addr, + cap_bytes) sample cap_tex,
+     * the captured 256x192 frame, instead; cap_tex NULL drops them. cap_rects counts them. */
+    const uint8_t *cap_addr;
+    uint32_t cap_bytes, cap_rects;
+    const GeTex *cap_tex;
     RspCounters cnt;
 } RspState;
 
