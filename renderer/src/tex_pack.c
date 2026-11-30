@@ -13,6 +13,9 @@ static int log_size(int n) {
     return l;
 }
 
+/* 4x4 ordered-dither thresholds: RGB5A1 has 1-bit alpha, partial alpha becomes a pattern */
+static const uint8_t kBayer[4][4] = {{8, 136, 40, 168}, {200, 72, 232, 104}, {56, 184, 24, 152}, {248, 120, 216, 88}};
+
 int tex_pack(const uint8_t *rgba, int w, int h, int format, uint8_t *out, uint32_t cap, TexPacked *info) {
     if (w <= 0 || h <= 0 || w > 1024 || h > 1024) return -1;
     int lw = log_size(w), lh = log_size(h);
@@ -26,8 +29,9 @@ int tex_pack(const uint8_t *rgba, int w, int h, int format, uint8_t *out, uint32
         const uint8_t *s = rgba + (uint32_t)y * w * 4;
         if (format == GE_TEX_RGB5A1) {
             uint8_t *d = out + (uint32_t)y * pw * 2;
+            const uint8_t *th = kBayer[y & 3];
             for (int x = 0; x < w; x++, s += 4, d += 2) {
-                uint16_t c = (uint16_t)((s[0] >> 3) | ((s[1] >> 3) << 5) | ((s[2] >> 3) << 10) | (s[3] >= 128 ? 0x8000 : 0));
+                uint16_t c = (uint16_t)((s[0] >> 3) | ((s[1] >> 3) << 5) | ((s[2] >> 3) << 10) | (s[3] >= th[x & 3] ? 0x8000 : 0));
                 d[0] = (uint8_t)c;
                 d[1] = (uint8_t)(c >> 8);
             }

@@ -3,6 +3,7 @@
  * hands final triangles to a GeBackend. No libnds and no float here.
  */
 #include <string.h>
+#include <stdio.h>
 #include "rsp_decode.h"
 #include "mtx_convert.h"
 #include "rsp_light.h"
@@ -57,6 +58,7 @@ void *rsp_resolve_simple(uint32_t w1, const uintptr_t seg[16]) {
 
 void rsp_init(RspState *st, const GeBackend *be, RspResolve resolve) {
     memset(st, 0, sizeof(*st));
+    st->proj_layer_sent = 0x7FFFFFFE; /* nothing sent yet */
     st->be = be;
     st->resolve = resolve;
     for (int i = 0; i < 16; i++) st->proj[i] = st->model[0][i] = (i % 5 == 0) ? 65536 : 0;
@@ -143,15 +145,37 @@ static void flush_poly(RspState *st, int alpha31) {
 
 /* N64 polygons drawn without the z-buffer (the sky, backgrounds) must not hide what follows, but the DS
  * always writes depth: give them the far plane (clip z = 0.998 w) through a variant projection. */
+/* Depth for polygons drawn without the z-buffer (the N64 paints them in order). The DS can only order by depth,
+ * and always draws translucent polygons after opaque ones, so each no-z triangle or rectangle gets a layer
+ * nearer than the previous one: drawing order becomes depth order. Before any z-buffered triangle this frame
+ * (skybox, backgrounds) the layers sit at the far plane; after it (HUD, text, logos, overlays) they start in
+ * the middle of the depth range and come toward the near plane. Layers are clip z / w in 1/4096 units. */
+static int next_layer(RspState *st) {
+    if (!st->zseen) {
+        /* a scene with z-buffered geometry keeps its background within a few layers of the far plane;
+         * a 2D screen (menus: the last frame had none) gets the whole range */
+        int c = 4088 - st->sky_layer;
+        if (st->sky_layer < (st->zseen_prev ? 6 : 8178)) st->sky_layer++;
+        return c;
+    }
+    int c = -st->ovl_layer;
+    if (st->ovl_layer < 4090) st->ovl_layer++;
+    return c;
+}
+
+#define LAYER_NONE 0x7FFFFFFF /* the game's own projection */
 static void flush_depth(RspState *st) {
-    int far = st->tcache && (!(st->geometry_mode & G_ZBUFFER) || !(st->other_l & Z_CMP)); /* game only */
-    if (far == st->proj_far_sent) return;
+    int noz = st->tcache && (!(st->geometry_mode & G_ZBUFFER) || !(st->other_l & Z_CMP)); /* game only */
+    int c = LAYER_NONE;
+    if (noz) c = next_layer(st);
+    else st->zseen = 1;
+    if (c == st->proj_layer_sent) return;
     int32_t g[16];
     mtx_ge_proj(st->proj, g);
-    if (far)
-        for (int i = 0; i < 4; i++) g[i * 4 + 2] = (int32_t)(((int64_t)g[i * 4 + 3] * 4088) >> 12);
+    if (c != LAYER_NONE)
+        for (int i = 0; i < 4; i++) g[i * 4 + 2] = (int32_t)(((int64_t)g[i * 4 + 3] * c) >> 12);
     st->be->load_projection(st->be->ctx, g);
-    st->proj_far_sent = far;
+    st->proj_layer_sent = c;
 }
 
 static int two_cycle(const RspState *st) {
@@ -297,13 +321,31 @@ uint32_t rsp_dbg_other_h;
 uint8_t rsp_dbg_prim[4];
 
 /* tile < 0: FILLRECT. halves: RDPHALF_1 and RDPHALF_2 words of a TEXRECT. */
+/* debug (DSI_RECT_DUMP): report dropped rectangles */
+extern int ge_nds_dump_rects __attribute__((weak));
+extern void dsi_print(const char *s) __attribute__((weak));
+static void rect_dropped(const RspState *st, const char *why, uint32_t a) {
+    if (&ge_nds_dump_rects && ge_nds_dump_rects > 0 && dsi_print) {
+        char b[64];
+        ge_nds_dump_rects--;
+        snprintf(b, sizeof b, "D %s %lx %06lx", why, (unsigned long)a, (unsigned long)(st->combine >> 32) & 0xFFFFFF);
+        dsi_print(b);
+    }
+}
+
 static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip, uint32_t h1, uint32_t h2) {
     if (!st->tcache || !st->be->rect) return;
     uint32_t lrx = (w0 >> 12) & 0xFFF, lry = w0 & 0xFFF, ulx = (w1 >> 12) & 0xFFF, uly = w1 & 0xFFF;
     uint32_t cyc = cycle_type(st);
     if (cyc == G_CYC_COPY || cyc == G_CYC_FILL) lrx += 4, lry += 4; /* inclusive lower-right */
-    if (lrx <= ulx || lry <= uly) return;
-    if (st->cimg && st->cimg == st->zimg) return; /* z-buffer clear: the GE clears depth itself */
+    if (lrx <= ulx || lry <= uly) {
+        rect_dropped(st, "size", w1);
+        return;
+    }
+    if (st->cimg && st->cimg == st->zimg) {
+        rect_dropped(st, "zimg", w1);
+        return; /* z-buffer clear: the GE clears depth itself */
+    }
     /* a fill over the whole screen is the frame clear: drawn as a quad it would hide the 3D behind it */
     if (cyc == G_CYC_FILL && ulx == 0 && uly == 0 && lrx >= 320 * 4 && lry >= 240 * 4) {
         if (st->be->set_clear) st->be->set_clear(st->be->ctx, st->fill[0], st->fill[1], st->fill[2]);
@@ -328,7 +370,10 @@ static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip
         int two = cyc == G_CYC_2CYCLE;
         cc_eval(st->combine, two, &in, c);
         textured = tile >= 0 && cc_uses_texture(st->combine, two);
-        if (!(c[3] >> 3)) return;
+        if (!(c[3] >> 3)) {
+            rect_dropped(st, "alpha", (uint32_t)c[3] | (uint32_t)st->prim[3] << 8 | (uint32_t)st->prim_lod << 16);
+            return;
+        }
     }
     r.r = c[0], r.g = c[1], r.b = c[2], r.a = c[3];
 
@@ -347,6 +392,7 @@ static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip
     }
     bind_tile(st, tile, textured);
     st->tex_dirty = 1; /* triangles bind their own tile again */
+    r.z = (int16_t)next_layer(st);
     st->be->rect(st->be->ctx, &r);
 }
 
@@ -401,7 +447,7 @@ static void matrix(RspState *st, uint32_t w0, uint32_t w1) {
         int32_t g[16];
         mtx_ge_proj(st->proj, g);
         st->be->load_projection(st->be->ctx, g);
-        st->proj_far_sent = 0;
+        st->proj_layer_sent = LAYER_NONE;
     }
 }
 
@@ -550,6 +596,8 @@ static int ignored(uint8_t op) {
 }
 
 int rsp_run(RspState *st, const Gfx *dl) {
+    st->zseen_prev = st->zseen; /* one run per frame */
+    st->zseen = 0, st->sky_layer = 0, st->ovl_layer = 0;
     PROF_BEGIN();
     int r = rsp_run_inner(st, dl);
     PROF_END(st, PROF_DL);

@@ -1,0 +1,11 @@
+#ifndef TEX_QUANT_H
+#define TEX_QUANT_H
+
+#include <stdint.h>
+
+/* more than 1/16 of the texels are neither (nearly) transparent nor opaque */
+int tex_has_partial_alpha(const uint8_t *rgba, int n);
+/* RGBA8888 -> one A3I5 byte per texel (index bits 0-4, alpha bits 5-7) and a 32-entry BGR555 palette. 0 ok */
+int tex_quant_a3i5(const uint8_t *rgba, int w, int h, uint8_t *out, uint16_t pal[32]);
+
+#endif

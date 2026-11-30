@@ -28,6 +28,7 @@ typedef struct {
     int16_t x0, y0, x1, y1; /* DS pixels, x1/y1 exclusive */
     int16_t s[4], t[4];     /* t16 at corners ul, ur, ll, lr */
     uint8_t r, g, b, a;
+    int16_t z;              /* depth, clip z / w in 1/4096 units (draw-order layer) */
 } GeRect;
 
 typedef struct GeBackend {

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include "tex_cache.h"
 #include "tex_pack.h"
+#include "tex_quant.h"
 #include "n64_gbi.h"
 
 void tex_cache_init(TexCache *c, const GeBackend *be) {
@@ -70,7 +71,7 @@ static int same_key(const TexKey *a, const TexKey *b) {
 
 /* Reserve [off, off + bytes) in VRAM, ring order. A texture used this frame in the way makes the search jump
  * past it; -1 when a whole lap finds no room. What overlaps the reserved range is evicted. */
-static int64_t vram_alloc(TexCache *c, uint32_t bytes) {
+static int64_t vram_alloc_keep(TexCache *c, uint32_t bytes, uint32_t keep_from) {
     if (bytes > c->vram_bytes) return -1;
     uint32_t off = c->ring, travelled = 0;
     for (;;) {
@@ -82,7 +83,7 @@ static int64_t vram_alloc(TexCache *c, uint32_t bytes) {
         const TexEntry *block = 0;
         for (int i = 0; i < TEX_CACHE_ENTRIES && !block; i++) {
             const TexEntry *e = &c->e[i];
-            if (e->used && e->last_frame == c->frame && e->tex.vram_off < off + bytes && off < e->tex.vram_off + e->bytes)
+            if (e->used && e->last_frame >= keep_from && e->tex.vram_off < off + bytes && off < e->tex.vram_off + e->bytes)
                 block = e;
         }
         if (!block) break;
@@ -98,18 +99,25 @@ static int64_t vram_alloc(TexCache *c, uint32_t bytes) {
     return off;
 }
 
+/* Skip textures used this frame or the last one (the working set: evicting them only makes them miss again
+ * later this frame); with no room left that way, skip only this frame's. */
+static int64_t vram_alloc(TexCache *c, uint32_t bytes) {
+    int64_t off = vram_alloc_keep(c, bytes, c->frame - 1);
+    return off >= 0 ? off : vram_alloc_keep(c, bytes, c->frame);
+}
+
 static TexEntry *free_entry(TexCache *c) {
     TexEntry *old = 0;
     for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
         TexEntry *e = &c->e[i];
         if (!e->used) return e;
-        if (e->last_frame != c->frame && (!old || e->last_frame < old->last_frame)) old = e;
+        if (e->last_frame != c->frame && (!old || e->last_frame < old->last_frame)) old = e; /* least recent */
     }
     return old; /* its VRAM is simply abandoned to the ring */
 }
 
 /* Reserve [off, off + bytes) of palette VRAM like vram_alloc; textures owning a palette there are dropped. */
-static int64_t pal_alloc(TexCache *c, uint32_t bytes) {
+static int64_t pal_alloc_keep(TexCache *c, uint32_t bytes, uint32_t keep_from) {
     const uint32_t span = TEX_PAL_BYTES - TEX_PAL_FIRST;
     uint32_t off = (c->pal_ring + 15) & ~15u, travelled = 0;
     for (;;) {
@@ -121,7 +129,7 @@ static int64_t pal_alloc(TexCache *c, uint32_t bytes) {
         const TexEntry *block = 0;
         for (int i = 0; i < TEX_CACHE_ENTRIES && !block; i++) {
             const TexEntry *e = &c->e[i];
-            if (e->used && e->pal_bytes && e->last_frame == c->frame && e->tex.pal_off < off + bytes &&
+            if (e->used && e->pal_bytes && e->last_frame >= keep_from && e->tex.pal_off < off + bytes &&
                 off < e->tex.pal_off + e->pal_bytes)
                 block = e;
         }
@@ -136,6 +144,11 @@ static int64_t pal_alloc(TexCache *c, uint32_t bytes) {
     }
     c->pal_ring = off + bytes;
     return off;
+}
+
+static int64_t pal_alloc(TexCache *c, uint32_t bytes) {
+    int64_t off = pal_alloc_keep(c, bytes, c->frame - 1);
+    return off >= 0 ? off : pal_alloc_keep(c, bytes, c->frame);
 }
 
 /* A CI texture can use a DS palette format when no entry but index 0 is transparent. */
@@ -193,10 +206,12 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
         int fmt = d->siz == G_IM_SIZ_4b ? GE_TEX_PAL16 : GE_TEX_PAL256;
         if (tex_decode_ci_indices(d, c->rgba, TEX_DECODE_MAX_TEXELS * 4)) {
             c->stats.fails++, c->stats.fail_decode++;
+            log_miss(d, "FAIL dec", c->stage_used);
             return 0;
         }
         if (tex_pack_indices(c->rgba, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p)) {
             c->stats.fails++, c->stats.fail_pack++;
+            log_miss(d, "FAIL pack", c->stage_used);
             return 0;
         }
         c->stage_used = (c->stage_used + p.bytes + 3) & ~3u;
@@ -205,6 +220,7 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
         if (!pal) {
             c->stage_used = stage_mark;
             c->stats.fails++, c->stats.fail_pack++;
+            log_miss(d, "FAIL pack", c->stage_used);
             return 0;
         }
         for (uint32_t i = 0; i < pal_bytes / 2; i++) { /* N64 RGBA5551 -> DS BGR555 */
@@ -215,13 +231,36 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
         int fmt = tex_format_for(d->fmt);
         if (tex_decode_rgba8888(d, c->rgba, TEX_DECODE_MAX_TEXELS)) {
             c->stats.fails++, c->stats.fail_decode++;
+            log_miss(d, "FAIL dec", c->stage_used);
             return 0;
         }
-        if (tex_pack(c->rgba, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p)) {
-            c->stats.fails++, c->stats.fail_pack++;
-            return 0;
+        if (fmt == GE_TEX_RGB5A1 && tex_has_partial_alpha(c->rgba, d->width * d->height)) {
+            /* per-texel blending: A3I5 (8 alpha levels, 32 colors) instead of 1-bit alpha */
+            static uint8_t idx[TEX_DECODE_MAX_TEXELS];
+            uint16_t qpal[32];
+            if (tex_quant_a3i5(c->rgba, d->width, d->height, idx, qpal) ||
+                tex_pack_indices(idx, d->width, d->height, GE_TEX_A3I5, dst, TEX_STAGE_BYTES - c->stage_used, &p)) {
+                c->stats.fails++, c->stats.fail_pack++;
+                log_miss(d, "FAIL pack", c->stage_used);
+                return 0;
+            }
+            c->stage_used = (c->stage_used + p.bytes + 3) & ~3u;
+            pal_bytes = 64;
+            pal = (uint16_t *)stage_take(c, pal_bytes);
+            if (!pal) {
+                c->stage_used = stage_mark;
+                c->stats.fails++, c->stats.fail_pack++;
+                return 0;
+            }
+            memcpy(pal, qpal, sizeof qpal);
+        } else {
+            if (tex_pack(c->rgba, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p)) {
+                c->stats.fails++, c->stats.fail_pack++;
+                log_miss(d, "FAIL pack", c->stage_used);
+                return 0;
+            }
+            c->stage_used = (c->stage_used + p.bytes + 3) & ~3u;
         }
-        c->stage_used = (c->stage_used + p.bytes + 3) & ~3u;
     }
 
     TexEntry *e = free_entry(c);
@@ -231,6 +270,7 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     if (off < 0 || poff < 0) {
         c->stage_used = stage_mark;
         c->stats.fails++, c->stats.fail_vram++;
+        log_miss(d, "FAIL vram", c->stage_used);
         return 0;
     }
 

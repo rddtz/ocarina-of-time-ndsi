@@ -25,9 +25,14 @@ static struct {
 } sPalQueue[QUEUE_MAX];
 static int sPalQueued;
 
+/* A translucent pixel is not drawn over one left by a translucent polygon with the same polygon ID (the DS
+ * avoids double blending). The N64 blends layer over layer (text over a translucent window), so each state
+ * change takes the next ID. */
+static unsigned sPolyId;
 static u32 poly_fmt(int mode, int alpha) {
     u32 cull = mode == GE_CULL_BACK ? POLY_CULL_BACK : mode == GE_CULL_FRONT ? POLY_CULL_FRONT : POLY_CULL_NONE;
-    return POLY_ALPHA(alpha) | cull;
+    sPolyId = (sPolyId + 1) & 63;
+    return POLY_ALPHA(alpha) | cull | POLY_ID(sPolyId);
 }
 
 static void load4x4(const int32_t m[16]) {
@@ -102,7 +107,7 @@ static void begin_frame(void *ctx) {
 static void end_frame(void *ctx) {
     (void)ctx;
     glEnd();
-    glFlush(0);
+    glFlush(GL_TRANS_MANUALSORT); /* translucent polygons in submission order, as the N64 paints them */
     swiWaitForVBlank();
     ge_nds_tex_sync();
 }
@@ -205,9 +210,8 @@ static void rect(void *ctx, const GeRect *r) {
         extern uint64_t rsp_dbg_combine;
         extern uint32_t rsp_dbg_other_h;
         extern uint8_t rsp_dbg_prim[4];
-        siprintf(b, "%d,%d c%02x%02x%02x cc%06lx%08lx h%lx p%02x%02x", r->x0, r->y0, r->r, r->g, r->b,
-                 (unsigned long)(rsp_dbg_combine >> 32), (unsigned long)rsp_dbg_combine,
-                 (unsigned long)((rsp_dbg_other_h >> 20) & 3), rsp_dbg_prim[0], rsp_dbg_prim[3]);
+        siprintf(b, "R%d,%d a%02x t%d %06lx", r->x0, r->y0, r->a, (int)((rsp_dbg_other_h >> 20) & 3),
+                 (unsigned long)(rsp_dbg_combine >> 32) & 0xFFFFFF);
         dsi_print(b);
     }
     glMatrixMode(GL_PROJECTION);
@@ -225,13 +229,13 @@ static void rect(void *ctx, const GeRect *r) {
     int16_t y0 = (int16_t)(4096 - r->y0 * 8192 / 192), y1 = (int16_t)(4096 - r->y1 * 8192 / 192);
     /* ul, ll, lr, ur: counter-clockwise on screen */
     glTexCoord2t16(r->s[0], r->t[0]);
-    glVertex3v16(x0, y0, -4000);
+    glVertex3v16(x0, y0, r->z);
     glTexCoord2t16(r->s[2], r->t[2]);
-    glVertex3v16(x0, y1, -4000);
+    glVertex3v16(x0, y1, r->z);
     glTexCoord2t16(r->s[3], r->t[3]);
-    glVertex3v16(x1, y1, -4000);
+    glVertex3v16(x1, y1, r->z);
     glTexCoord2t16(r->s[1], r->t[1]);
-    glVertex3v16(x1, y0, -4000);
+    glVertex3v16(x1, y0, r->z);
     glEnd();
     glMatrixMode(GL_PROJECTION);
     glPopMatrix(1);
