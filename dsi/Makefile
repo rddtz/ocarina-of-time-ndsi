@@ -30,7 +30,9 @@ GAME_INC  := -nostdinc -isystem $(GCC_INC) -I$(GAME)/port/include -I$(GAME)/port
              -I$(GAME)/src -I$(GAME)/build/$(VERSION) -I$(GAME) -I$(GAME)/extracted/$(VERSION)
 GAME_CFLAGS := $(ARCH) -std=gnu90 -O2 -fno-strict-aliasing -funsigned-char -fno-toplevel-reorder \
                -Wno-implicit-function-declaration -Wno-builtin-declaration-mismatch -Wno-multichar \
-               -ffunction-sections -fdata-sections $(GAME_DEFS) $(GAME_INC)
+               -ffunction-sections -fdata-sections $(GAME_DEFS) $(GAME_INC) $(GAME_EXTRA)
+# GAME_EXTRA: test hooks of the 3DS fork, e.g. GAME_EXTRA=-DPORT_DEBUG_BOOT (straight into gameplay);
+# rebuild the touched file after changing it (rm dsi/build/game/src/overlays/gamestates/ovl_opening/*)
 
 # ---- platform world: libnds + the renderer ----
 NDS_CFLAGS := $(ARCH) -std=gnu11 -O2 -Wall -ffunction-sections -fdata-sections -DARM9 -D__NDS__ -D__DSI__ \

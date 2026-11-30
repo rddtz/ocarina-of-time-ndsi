@@ -192,18 +192,22 @@ static void bind_texture(void *ctx, const GeTex *t) {
 }
 
 /* debug: log the rects of one frame (DSi game build provides dsi_log) */
-extern void dsi_log(const char *s) __attribute__((weak));
+extern void dsi_print(const char *s) __attribute__((weak));
 int ge_nds_dump_rects;
 
 /* Screen quad in NDC with identity matrices over the full screen. */
 static void rect(void *ctx, const GeRect *r) {
     (void)ctx;
-    if (ge_nds_dump_rects > 0 && dsi_log) {
+    if (ge_nds_dump_rects > 0 && dsi_print) {
         char b[96];
         ge_nds_dump_rects--;
-        siprintf(b, "rect %d,%d-%d,%d c%02x%02x%02x a%d s%d,%d", r->x0, r->y0, r->x1, r->y1, r->r, r->g, r->b, r->a,
-                 r->s[3], r->t[3]);
-        dsi_log(b);
+        extern uint64_t rsp_dbg_combine;
+        extern uint32_t rsp_dbg_other_h;
+        extern uint8_t rsp_dbg_prim[4];
+        siprintf(b, "%d,%d c%02x%02x%02x cc%06lx%08lx h%lx p%02x%02x", r->x0, r->y0, r->r, r->g, r->b,
+                 (unsigned long)(rsp_dbg_combine >> 32), (unsigned long)rsp_dbg_combine,
+                 (unsigned long)((rsp_dbg_other_h >> 20) & 3), rsp_dbg_prim[0], rsp_dbg_prim[3]);
+        dsi_print(b);
     }
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();

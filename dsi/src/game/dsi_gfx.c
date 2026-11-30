@@ -27,8 +27,16 @@ void PortGfx_RunTask(OSTask *task) {
         sInit = 1;
     }
     {
-        extern int ge_nds_dump_rects;
-        if (sFrames == 400) ge_nds_dump_rects = 24;
+        extern int ge_nds_dump_rects, dsi_quiet;
+        extern void dsi_screen_clear(void);
+#ifndef DSI_RECT_DUMP
+#define DSI_RECT_DUMP 0 /* a frame number: log that frame's 2D rects to the screen */
+#endif
+        if (DSI_RECT_DUMP && sFrames == DSI_RECT_DUMP) {
+            dsi_quiet = 1; /* from here the screen shows the rect dump only */
+            dsi_screen_clear();
+            ge_nds_dump_rects = 22;
+        }
     }
     {
         static u64 sLastEnd;
@@ -41,7 +49,7 @@ void PortGfx_RunTask(OSTask *task) {
         dsi_pace(update_rate());
         sLastEnd = osGetTime();
     }
-    if ((++sFrames % 60) == 1) {
+    if ((++sFrames % 60) == 1 && !(DSI_RECT_DUMP && sFrames >= DSI_RECT_DUMP)) {
         unsigned hits, misses, fails;
         gfx_tex_stats(&hits, &misses, &fails);
         static unsigned sLastVbl;

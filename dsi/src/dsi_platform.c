@@ -17,9 +17,21 @@ void dsi_log(const char *s) {
     g_dsi_log[g_dsi_log_len % sizeof(g_dsi_log)] = 0;
 }
 
+int dsi_quiet; /* > 0: PortDbg only goes to the RAM log (a dump owns the screen) */
+
 void PortDbg(const char *s) {
     dsi_log(s);
+    if (!dsi_quiet) fprintf(stderr, "%s\n", s);
+}
+
+/* screen + RAM log, even when quiet */
+void dsi_print(const char *s) {
+    dsi_log(s);
     fprintf(stderr, "%s\n", s);
+}
+
+void dsi_screen_clear(void) {
+    consoleClear();
 }
 void PortDbgX(const char *label, unsigned val) {
     char b[96];

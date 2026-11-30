@@ -69,6 +69,7 @@ typedef struct {
     uint8_t tex_on, tex_tile;
     uint16_t tex_sc, tex_tc;     /* G_TEXTURE scale, 0.16 */
     uint32_t other_h;            /* G_SETOTHERMODE_H word */
+    uint32_t other_l;            /* G_SETOTHERMODE_L word (render mode, alpha compare, z source) */
     uint8_t prim[4], env[4], fill[4], prim_lod;
     uint64_t combine;            /* G_SETCOMBINE: (w0 & 0xFFFFFF) << 32 | w1 */
     int tex_dirty;

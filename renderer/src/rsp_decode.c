@@ -246,6 +246,10 @@ static int16_t rect_coord(int32_t v, uint16_t ul) {
     return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
 }
 
+uint64_t rsp_dbg_combine; /* debug: state of the last rect */
+uint32_t rsp_dbg_other_h;
+uint8_t rsp_dbg_prim[4];
+
 /* tile < 0: FILLRECT. halves: RDPHALF_1 and RDPHALF_2 words of a TEXRECT. */
 static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip, uint32_t h1, uint32_t h2) {
     if (!st->tcache || !st->be->rect) return;
@@ -262,6 +266,8 @@ static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip
 
     GeRect r;
     memset(&r, 0, sizeof(r));
+    rsp_dbg_combine = st->combine, rsp_dbg_other_h = st->other_h;
+    memcpy(rsp_dbg_prim, st->prim, 4);
     r.x0 = rect_x(ulx), r.y0 = rect_y(uly), r.x1 = rect_x(lrx), r.y1 = rect_y(lry);
     uint8_t c[4] = {255, 255, 255, 255};
     int textured = 0;
@@ -422,6 +428,16 @@ static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
             st->other_h = (st->other_h & ~mask) | (w1 & mask);
             break;
         }
+        case G_SETOTHERMODE_L: {
+            uint32_t len = (w0 & 0xFF) + 1, shift = 32 - ((w0 >> 8) & 0xFF) - len;
+            uint32_t mask = (len >= 32 ? 0xFFFFFFFFu : ((1u << len) - 1)) << shift;
+            st->other_l = (st->other_l & ~mask) | (w1 & mask);
+            break;
+        }
+        case G_RDPSETOTHERMODE: /* gDPSetOtherMode: both words at once */
+            st->other_h = w0 & 0x00FFFFFFu;
+            st->other_l = w1;
+            break;
         case G_SETTIMG:
             rdp_set_timg(&st->rdp, w0, resolve(st, w1));
             return 1; /* no texture change until a load */
@@ -480,7 +496,6 @@ static int ignored(uint8_t op) {
         case G_BRANCH_Z:
         case G_RDPHALF_1:
         case G_RDPHALF_2:
-        case G_SETOTHERMODE_L:
             return 1;
         default:
             return op >= 0xE4; /* RDP commands (M1b) */
