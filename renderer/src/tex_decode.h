@@ -12,6 +12,7 @@ typedef struct {
     const uint16_t *tlut;   /* CI only: first entry of the palette in use (rgba5551, host order) */
     uint8_t cms, cmt, masks, maskt;
     uint32_t tlut_gen;      /* changes whenever the palette contents may have; 0 = unknown */
+    uint8_t opaque;         /* the render mode ignores texel alpha: load it with alpha 255 (tex_cache) */
 } TexDesc;
 
 #define TEX_DECODE_MAX_TEXELS (64u * 64u * 4u) /* 16384 texels, 64 KiB as RGBA8888 */

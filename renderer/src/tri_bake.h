@@ -7,7 +7,8 @@
  * the texel part of the combiner is applied on the CPU to the whole texture, once per state, and the result
  * is cached. mask: cc_texel_mask. NULL: not needed, not possible (two textures sampled differently, too big)
  * or out of budget/staging/VRAM; the caller then binds the plain texture. */
-const GeTex *tri_bake(RspState *st, int two, int mask);
+/* opaque: the render mode ignores texel alpha (baked with alpha 255) */
+const GeTex *tri_bake(RspState *st, int two, int mask, int opaque);
 
 /* debug counters since the last take: texels baked, bakes, skipped (incompatible tiles), skipped (budget) */
 void tri_bake_take(unsigned out[4]);

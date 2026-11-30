@@ -56,7 +56,7 @@ static uint32_t tlut_content(const TexDesc *d) {
     return h;
 }
 
-const GeTex *tri_bake(RspState *st, int two, int mask) {
+const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     CcInputs in;
     for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i], in.shade[i] = 255;
     in.prim_lod = st->prim_lod;
@@ -84,7 +84,7 @@ const GeTex *tri_bake(RspState *st, int two, int mask) {
                    (two && (c1 == G_CCMUX_PRIMITIVE_ALPHA || c1 == G_CCMUX_ENV_ALPHA));
     for (int i = 0; i < 4; i++)
         if ((i < 3 && (need & 1)) || (i == 3 && alpha_in)) h = fnv(h, st->prim[i] | st->env[i] << 8);
-    h = fnv(h, st->prim_lod), h = fnv(h, tlut_content(&d0));
+    h = fnv(h, st->prim_lod), h = fnv(h, tlut_content(&d0)), h = fnv(h, (uint32_t)opaque);
     TexKey k;
     memset(&k, 0, sizeof k);
     k.addr = d0.addr, k.tlut_hash = h | 1, k.w = d0.width, k.h = d0.height, k.line = d0.line_bytes;
@@ -128,6 +128,7 @@ const GeTex *tri_bake(RspState *st, int two, int mask) {
             w |= (v > 255 ? 255 : v) << (c * 8);
         }
         o[i] = w;
+        if (opaque) o[i] |= 0xFF000000u;
     }
 
     int slot = 0;

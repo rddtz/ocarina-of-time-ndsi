@@ -219,12 +219,28 @@ static int two_cycle(const RspState *st) {
 }
 
 
+/* The texel alpha shows only through an alpha compare, coverage times alpha (TEX_EDGE), or a blender that
+ * weights by the combiner alpha (A_IN) in the cycle that produces the pixel. Opaque modes (AA_ZB_OPA_SURF:
+ * alpha = coverage; OPA_SURF: CLR_IN * 0 + CLR_IN * 1) ignore it, while the DS always applies texture alpha:
+ * such textures load with alpha 255. */
+static int blend_uses_alpha(const RspState *st) {
+    uint32_t l = st->other_l;
+    if (!(l & FORCE_BL)) return 0;
+    int m1b = two_cycle(st) ? (l >> 24) & 3 : (l >> 26) & 3;
+    return m1b == 0; /* G_BL_A_IN */
+}
+static int texel_alpha_used(const RspState *st) {
+    uint32_t l = st->other_l;
+    return (l & 3) || (l & CVG_X_ALPHA) || blend_uses_alpha(st);
+}
+
 static void bind_tile(RspState *st, int tile, int want) {
     const GeTex *t = 0;
     st->tex_missing = 0;
     if (want) {
         TexDesc d;
         if (!rdp_tex_desc(&st->rdp, tile, &d)) {
+            d.opaque = !texel_alpha_used(st);
             t = tex_cache_get(st->tcache, &d);
             /* not loaded (staging or VRAM full this frame): the triangles wait for it rather than show
              * untextured (shadows as solid black) */
@@ -268,7 +284,7 @@ unsigned rsp_tp_stats[3]; /* debug: two-pass triangles, one-texel states, reject
 extern void dsi_print(const char *s) __attribute__((weak));
 /* see cc_two_pass_alpha: opaque surfaces only (the second pass's alpha is the factor) */
 static int two_pass_alpha(RspState *st, int two) {
-    if ((st->other_l & FORCE_BL) || cycle_type(st) == G_CYC_COPY) return -1;
+    if (blend_uses_alpha(st) || cycle_type(st) == G_CYC_COPY) return -1;
     CcInputs in;
     for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i], in.shade[i] = 255;
     in.prim_lod = st->prim_lod;
@@ -309,12 +325,13 @@ static void flush_tex(RspState *st) {
         if (st->tp_on == 1) {
             TexDesc d;
             int t1 = (st->tex_tile + 1) & 7;
-            st->tp_tex1 = rdp_tex_desc(&st->rdp, t1, &d) ? 0 : tex_cache_get(st->tcache, &d);
+            st->tp_tex1 = 0;
+            if (!rdp_tex_desc(&st->rdp, t1, &d)) d.opaque = !texel_alpha_used(st), st->tp_tex1 = tex_cache_get(st->tcache, &d);
             if (!st->tp_tex1) st->tp_on = 3;
         }
     }
     st->draw_tile = (uint8_t)draw_tile(st, mask);
-    const GeTex *baked = mask && cycle_type(st) != G_CYC_COPY ? tri_bake(st, two, mask) : 0;
+    const GeTex *baked = mask && cycle_type(st) != G_CYC_COPY ? tri_bake(st, two, mask, !texel_alpha_used(st)) : 0;
     st->tex_baked = baked != 0;
     if (baked) {
         st->draw_tile = (uint8_t)((mask & 1) ? st->tex_tile & 7 : (st->tex_tile + 1) & 7);
@@ -409,7 +426,7 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     const GeVtx *va = shaded(st, a);
     /* N64: only a blending render mode (FORCE_BL) makes the combiner alpha a transparency; otherwise the
      * surface is opaque, and with G_FOG the shade alpha is the fog factor anyway */
-    int alpha31 = (st->other_l & FORCE_BL) ? va->a >> 3 : 31;
+    int alpha31 = blend_uses_alpha(st) ? va->a >> 3 : 31;
     if (!alpha31) return; /* DS alpha 0 draws wireframe; the N64 polygon is invisible */
     const GeVtx *vb = shaded(st, b), *vc = shaded(st, c);
     flush_model(st);
