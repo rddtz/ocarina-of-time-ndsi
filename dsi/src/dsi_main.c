@@ -3,7 +3,8 @@
 #include <fat.h>
 #include <stdio.h>
 
-#define ROM_PATH "fat:/oot/oot_dsi.vrom"
+/* DSi mode mounts the SD card as sd:, DS mode (DLDI) as fat: */
+static const char *const kRomPaths[] = {"sd:/oot/oot_dsi.vrom", "fat:/oot/oot_dsi.vrom"};
 
 extern void PortDma_Init(const char *romPath);
 extern void Locale_Init(void);
@@ -23,10 +24,17 @@ int main(void) {
     dsi_stderr_init(stderr);
     iprintf("OoT DSi booting\n");
     if (!fatInitDefault()) halt("SD card not found");
-    FILE *f = fopen(ROM_PATH, "rb");
-    if (!f) halt("missing " ROM_PATH);
-    fclose(f);
-    PortDma_Init(ROM_PATH);
+    const char *rom = 0;
+    for (unsigned i = 0; i < sizeof(kRomPaths) / sizeof(kRomPaths[0]) && !rom; i++) {
+        FILE *f = fopen(kRomPaths[i], "rb");
+        if (f) {
+            fclose(f);
+            rom = kRomPaths[i];
+        }
+    }
+    if (!rom) halt("missing /oot/oot_dsi.vrom on the SD card");
+    iprintf("assets: %s\n", rom);
+    PortDma_Init(rom);
     Locale_Init();
     gViConfigModeType = 0;
     iprintf("Main()\n");
