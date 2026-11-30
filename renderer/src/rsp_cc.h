@@ -8,16 +8,17 @@ typedef struct {
 } CcInputs;
 
 /* A combiner resolved for fixed prim/env: each slot is a constant, a shade channel or a combined channel. */
-enum { CC_CONST = 0, CC_SHADE = 1, CC_COMB = 2 };
+enum { CC_CONST = 0, CC_SHADE = 1, CC_COMB = 2, CC_TEX0 = 3, CC_TEX1 = 4 };
 typedef struct {
     uint8_t kind[2][4][4]; /* [cycle][channel r,g,b,a][slot a,b,c,d] */
     uint8_t val[2][4][4];  /* constant value or channel index */
-    uint8_t idx[2][4][4];  /* cc_run register per slot: 0-3 shade, 4-7 first cycle, 8 + cell constant */
+    uint8_t idx[2][4][4];  /* cc_run register per slot: 0-3 shade, 4-7 first cycle, 8 + cell constant,
+                            * 40-43 TEXEL0, 44-47 TEXEL1 (cc_compile_tex) */
     uint8_t k[32];         /* constants by cell (cycle * 16 + channel * 4 + slot) */
     uint8_t two_cycle;
     /* cc_run form: reg[0-3] shade, reg[4-7] first cycle, reg[8 + cell] = k[cell]; per channel an op
      * (CC_OP_*) and its slots as reg indices; a constant channel keeps its value in out_k */
-    uint8_t reg[40] __attribute__((aligned(4)));
+    uint8_t reg[48] __attribute__((aligned(4)));
     uint8_t op[2][4], ri[2][4][4], out_k[2][4];
 } CcProg;
 enum { CC_OP_CONST = 0, CC_OP_COPY, CC_OP_MUL, CC_OP_LERP };
@@ -27,6 +28,9 @@ void cc_compile(uint64_t combine, int two_cycle, const CcInputs *in, CcProg *p);
 void cc_run(CcProg *p, const uint8_t shade[4], uint8_t out_rgba[4]);
 /* shade and result packed r | g << 8 | b << 16 | a << 24 */
 uint32_t cc_run_word(CcProg *p, uint32_t shade);
+/* as cc_compile, but TEXEL0/TEXEL1 are inputs of cc_run_tex instead of 255 */
+void cc_compile_tex(uint64_t combine, int two_cycle, const CcInputs *in, CcProg *p);
+uint32_t cc_run_tex(CcProg *p, uint32_t shade, uint32_t tex0, uint32_t tex1); /* texels packed as shade */
 
 /* Evaluates (a-b)*c+d per channel with TEXEL0 = TEXEL1 = 255: the DS can only
  * modulate texture by vertex color, so the result is the color to modulate with.

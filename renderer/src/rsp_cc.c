@@ -46,12 +46,14 @@ static Slot k_ch(int kind, int ch) {
     return r;
 }
 
+static int sTexRegs; /* cc_compile_tex: texels are registers, not 255 */
+
 /* sources 0-5 for channel ch (3 = alpha) */
 static Slot slot_src(const CcInputs *in, int m, int ch) {
     switch (m) {
         case G_CCMUX_COMBINED: return k_ch(CC_COMB, ch);
         case G_CCMUX_TEXEL0:
-        case G_CCMUX_TEXEL1: return k_const(255);
+        case G_CCMUX_TEXEL1: return sTexRegs ? k_ch(m == G_CCMUX_TEXEL0 ? CC_TEX0 : CC_TEX1, ch) : k_const(255);
         case G_CCMUX_PRIMITIVE: return k_const(in->prim[ch]);
         case G_CCMUX_SHADE: return k_ch(CC_SHADE, ch);
         case G_CCMUX_ENVIRONMENT: return k_const(in->env[ch]);
@@ -65,7 +67,8 @@ static Slot slot_rgb(const CcInputs *in, int role, int m, int ch) {
         switch (m) {
             case G_CCMUX_COMBINED_ALPHA: return k_ch(CC_COMB, 3);
             case G_CCMUX_TEXEL0_ALPHA:
-            case G_CCMUX_TEXEL1_ALPHA: return k_const(255);
+            case G_CCMUX_TEXEL1_ALPHA:
+                return sTexRegs ? k_ch(m == G_CCMUX_TEXEL0_ALPHA ? CC_TEX0 : CC_TEX1, 3) : k_const(255);
             case G_CCMUX_PRIMITIVE_ALPHA: return k_const(in->prim[3]);
             case G_CCMUX_SHADE_ALPHA: return k_ch(CC_SHADE, 3);
             case G_CCMUX_ENV_ALPHA: return k_const(in->env[3]);
@@ -99,7 +102,11 @@ void cc_compile(uint64_t combine, int two_cycle, const CcInputs *in, CcProg *p) 
                 p->val[n][ch][r] = sl.val;
                 int cell = n * 16 + ch * 4 + r;
                 p->k[cell] = sl.kind == CC_CONST ? sl.val : 0;
-                p->idx[n][ch][r] = (uint8_t)(sl.kind == CC_SHADE ? sl.val : sl.kind == CC_COMB ? 4 + sl.val : 8 + cell);
+                p->idx[n][ch][r] = (uint8_t)(sl.kind == CC_SHADE  ? sl.val
+                                             : sl.kind == CC_COMB ? 4 + sl.val
+                                             : sl.kind == CC_TEX0 ? 40 + sl.val
+                                             : sl.kind == CC_TEX1 ? 44 + sl.val
+                                                                  : 8 + cell);
             }
     }
     for (int i = 0; i < 4; i++) p->reg[4 + i] = 0; /* COMBINED in one-cycle mode */
@@ -119,6 +126,12 @@ void cc_compile(uint64_t combine, int two_cycle, const CcInputs *in, CcProg *p) 
                 p->op[n][ch] = CC_OP_LERP;
             }
         }
+}
+
+void cc_compile_tex(uint64_t combine, int two_cycle, const CcInputs *in, CcProg *p) {
+    sTexRegs = 1;
+    cc_compile(combine, two_cycle, in, p);
+    sTexRegs = 0;
 }
 
 static inline uint32_t run_cycle(const CcProg *p, int n) {
@@ -149,6 +162,12 @@ uint32_t cc_run_word(CcProg *p, uint32_t shade) {
     if (!p->two_cycle) return out;
     w[1] = out;
     return run_cycle(p, 1);
+}
+
+uint32_t cc_run_tex(CcProg *p, uint32_t shade, uint32_t tex0, uint32_t tex1) {
+    uint32_t *w = (uint32_t *)(void *)p->reg;
+    w[10] = tex0, w[11] = tex1;
+    return cc_run_word(p, shade);
 }
 
 void cc_run(CcProg *p, const uint8_t shade[4], uint8_t out_rgba[4]) {
