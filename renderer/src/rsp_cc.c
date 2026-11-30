@@ -1,6 +1,7 @@
 /* Color combiner, reduced to what DS vertex color modulation can express. */
 #include "rsp_cc.h"
 #include "n64_gbi.h"
+#include <string.h>
 
 #define F(v, sh, n) ((int)(((v) >> (sh)) & ((1u << (n)) - 1)))
 
@@ -21,9 +22,13 @@ static void unpack(uint64_t cm, int cycle, CcCycle *k) {
     }
 }
 
-static uint8_t lerp(int a, int b, int c, int d) {
+/* (a - b) * c / 255 rounded half away from zero, + d, clamped. The ARM9 has no divide instruction:
+ * u / 255 == (u + (u >> 8) + 1) >> 8 for 0 <= u <= 65534 (here u <= 255 * 255 + 127). */
+static inline uint8_t lerp(int a, int b, int c, int d) {
     int v = (a - b) * c;
-    v = (v >= 0 ? v + 127 : v - 127) / 255 + d;
+    unsigned u = (unsigned)(v >= 0 ? v : -v) + 127u;
+    int q = (int)((u + (u >> 8) + 1u) >> 8);
+    v = (v >= 0 ? q : -q) + d;
     return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
 }
 
@@ -92,31 +97,29 @@ void cc_compile(uint64_t combine, int two_cycle, const CcInputs *in, CcProg *p) 
                 Slot sl = ch < 3 ? slot_rgb(in, r, rgb[r], ch) : slot_alpha(in, r, alp[r]);
                 p->kind[n][ch][r] = sl.kind;
                 p->val[n][ch][r] = sl.val;
+                int cell = n * 16 + ch * 4 + r;
+                p->k[cell] = sl.kind == CC_CONST ? sl.val : 0;
+                p->idx[n][ch][r] = (uint8_t)(sl.kind == CC_SHADE ? sl.val : sl.kind == CC_COMB ? 4 + sl.val : 8 + cell);
             }
     }
 }
 
-static inline int get(const CcProg *p, int n, int ch, int r, const uint8_t *shade, const uint8_t *comb) {
-    int v = p->val[n][ch][r];
-    switch (p->kind[n][ch][r]) {
-        case CC_SHADE: return shade[v];
-        case CC_COMB: return comb[v];
-        default: return v;
-    }
-}
-
+/* slot register: 0-3 shade, 4-7 the first cycle's result, 8 + cell a constant of the program */
+#define SRC(i) ((i) < 4 ? shade[i] : (i) < 8 ? first[(i) - 4] : p->k[(i) - 8])
 void cc_run(const CcProg *p, const uint8_t shade[4], uint8_t out_rgba[4]) {
-    static const uint8_t zero[4] = {0, 0, 0, 0};
     uint8_t first[4];
     uint8_t *dst = p->two_cycle ? first : out_rgba;
-    for (int ch = 0; ch < 4; ch++)
-        dst[ch] = lerp(get(p, 0, ch, 0, shade, zero), get(p, 0, ch, 1, shade, zero), get(p, 0, ch, 2, shade, zero),
-                       get(p, 0, ch, 3, shade, zero));
+    for (int ch = 0; ch < 4; ch++) {
+        const uint8_t *i = p->idx[0][ch];
+        dst[ch] = lerp(SRC(i[0]), SRC(i[1]), SRC(i[2]), SRC(i[3]));
+    }
     if (!p->two_cycle) return;
-    for (int ch = 0; ch < 4; ch++)
-        out_rgba[ch] = lerp(get(p, 1, ch, 0, shade, first), get(p, 1, ch, 1, shade, first),
-                            get(p, 1, ch, 2, shade, first), get(p, 1, ch, 3, shade, first));
+    for (int ch = 0; ch < 4; ch++) {
+        const uint8_t *i = p->idx[1][ch];
+        out_rgba[ch] = lerp(SRC(i[0]), SRC(i[1]), SRC(i[2]), SRC(i[3]));
+    }
 }
+#undef SRC
 
 void cc_eval(uint64_t combine, int two_cycle, const CcInputs *in, uint8_t out_rgba[4]) {
     CcProg p;

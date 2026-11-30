@@ -42,7 +42,8 @@ void light_vertex(const RspLights *l, const int32_t coeff[RSP_LIGHTS_MAX][3], in
     const uint8_t *amb = l->slot[l->count].col;
     int32_t rgb[3] = {amb[0], amb[1], amb[2]};
     for (int i = 0; i < l->count; i++) {
-        int32_t in = (nx * coeff[i][0] + ny * coeff[i][1] + nz * coeff[i][2]) / 127; /* Q12 */
+        /* / 127 without a divide (the ARM9 has none): * 516 >> 16, |dot| <= 3 * 127 * 4096 keeps it in 32 bits */
+        int32_t in = ((nx * coeff[i][0] + ny * coeff[i][1] + nz * coeff[i][2]) * 516) >> 16; /* Q12 */
         if (in <= 0) continue;
         for (int k = 0; k < 3; k++) rgb[k] += (in * l->slot[i].col[k]) >> 12;
     }

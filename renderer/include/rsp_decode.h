@@ -82,7 +82,9 @@ typedef struct {
     uint32_t cimg, zimg;         /* G_SETCIMG / G_SETZIMG addresses as given */
     struct TexCache *tcache;     /* NULL: no textures, no combiner (M1a) */
     const GeTex *tex_bound;
-    GeTex tex_white; /* an A5I3 texture read for alpha only: bound with the white palette */
+    GeTex tex_white;
+    uint32_t cc_memo_in, cc_memo_out, cc_memo_stamp; /* last shade -> combiner result (shade_vtx) */
+    int cc_memo_valid; /* an A5I3 texture read for alpha only: bound with the white palette */
     int tex_bound_valid;
     RspCounters cnt;
 } RspState;

@@ -12,6 +12,8 @@ enum { CC_CONST = 0, CC_SHADE = 1, CC_COMB = 2 };
 typedef struct {
     uint8_t kind[2][4][4]; /* [cycle][channel r,g,b,a][slot a,b,c,d] */
     uint8_t val[2][4][4];  /* constant value or channel index */
+    uint8_t idx[2][4][4];  /* cc_run register per slot: 0-3 shade, 4-7 first cycle, 8 + cell constant */
+    uint8_t k[32];         /* constants by cell (cycle * 16 + channel * 4 + slot) */
     uint8_t two_cycle;
 } CcProg;
 

@@ -19,6 +19,15 @@ static int rsp_run_inner(RspState *st, const Gfx *dl);
     do { \
         if (rsp_prof_clock) (st)->cnt.prof[k] += rsp_prof_clock() - prof_t0; \
     } while (0)
+/* per-triangle and per-vertex timing: a clock read costs ~75 cycles on the DSi, more than what it would
+ * measure, so these scopes are timed only with -DRSP_PROF_FINE */
+#ifdef RSP_PROF_FINE
+#define PROF_BEGIN_F() PROF_BEGIN()
+#define PROF_END_F(st, k) PROF_END(st, k)
+#else
+#define PROF_BEGIN_F() ((void)0)
+#define PROF_END_F(st, k) ((void)0)
+#endif
 
 /* DSi game build: segment addresses carry 0xF in the top nibble (tools/mkvrom.py); RAM pointers
  * (0x02xxxxxx, ITCM 0x01FF8000) are used as they are. Untagged 0x0Yxxxxxx is still a segment
@@ -211,8 +220,17 @@ static void shade_vtx(RspState *st, const GeVtx *src, int two, GeVtx *out) {
         st->prog_stamp = st->shade_stamp;
     }
     *out = *src;
-    cc_run(&st->prog, shade, c);
-    out->r = c[0], out->g = c[1], out->b = c[2], out->a = c[3];
+    /* neighbouring vertices often share a color: one-entry memo per program */
+    uint32_t in_word = (uint32_t)src->r | (uint32_t)src->g << 8 | (uint32_t)src->b << 16 | (uint32_t)src->a << 24;
+    if (!st->cc_memo_valid || st->cc_memo_in != in_word || st->cc_memo_stamp != st->prog_stamp) {
+        cc_run(&st->prog, shade, c);
+        st->cc_memo_in = in_word;
+        st->cc_memo_out = (uint32_t)c[0] | (uint32_t)c[1] << 8 | (uint32_t)c[2] << 16 | (uint32_t)c[3] << 24;
+        st->cc_memo_stamp = st->prog_stamp;
+        st->cc_memo_valid = 1;
+    }
+    out->r = (uint8_t)st->cc_memo_out, out->g = (uint8_t)(st->cc_memo_out >> 8);
+    out->b = (uint8_t)(st->cc_memo_out >> 16), out->a = (uint8_t)(st->cc_memo_out >> 24);
     out->s = tex_coord(src->s, st->tex_sc, tile->shifts, tile->uls);
     out->t = tex_coord(src->t, st->tex_tc, tile->shiftt, tile->ult);
 }
@@ -221,11 +239,11 @@ static void shade_vtx(RspState *st, const GeVtx *src, int two, GeVtx *out) {
 static const GeVtx *shaded(RspState *st, uint32_t i) {
     RspVtx *r = &st->vtx[i];
     if (r->stamp != st->shade_stamp) {
-        PROF_BEGIN();
+        PROF_BEGIN_F();
         st->cnt.shades++;
         shade_vtx(st, &r->v, two_cycle(st), &r->shaded);
         r->stamp = st->shade_stamp;
-        PROF_END(st, PROF_SHADE);
+        PROF_END_F(st, PROF_SHADE);
     }
     return &r->shaded;
 }
@@ -255,9 +273,9 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     flush_tex(st);
     flush_poly(st, alpha31);
     st->cnt.tris++;
-    PROF_BEGIN();
+    PROF_BEGIN_F();
     st->be->triangle(st->be->ctx, va, vb, vc);
-    PROF_END(st, PROF_GE);
+    PROF_END_F(st, PROF_GE);
 }
 
 static uint32_t cycle_type(const RspState *st) {
@@ -556,17 +574,17 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
                 break;
             }
             case G_TRI1: {
-                PROF_BEGIN();
+                PROF_BEGIN_F();
                 tri_word(st, w0);
-                PROF_END(st, PROF_TRI);
+                PROF_END_F(st, PROF_TRI);
                 break;
             }
             case G_TRI2:
             case G_QUAD: {
-                PROF_BEGIN();
+                PROF_BEGIN_F();
                 tri_word(st, w0);
                 tri_word(st, w1);
-                PROF_END(st, PROF_TRI);
+                PROF_END_F(st, PROF_TRI);
                 break;
             }
             case G_MOVEWORD:

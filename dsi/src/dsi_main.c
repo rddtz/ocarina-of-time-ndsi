@@ -73,6 +73,17 @@ int main(void) {
         extern int gCurrentRegion;
         extern void PortDbgX(const char *label, unsigned val);
         PortDbgX("region (1=JP 2=US 3=EU)", (unsigned)gCurrentRegion);
+        {
+            /* CPU clock check: 1M iterations of subs+bne (4 cycles each) timed in bus cycles: about 1M at
+             * 133 MHz, 2M at 67 MHz (melonDS DSi mode: 1.0M) */
+            extern void dsi_pace_init(void);
+            extern uint32_t (*rsp_prof_clock)(void);
+            dsi_pace_init();
+            uint32_t t0 = rsp_prof_clock();
+            unsigned n = 1000000;
+            __asm__ volatile(".syntax unified\n1: subs %0, #1\n bne 1b" : "+l"(n) : : "cc");
+            PortDbgX("bus cycles / 1M loops", rsp_prof_clock() - t0);
+        }
     }
     gViConfigModeType = 0;
     say("Main()");
