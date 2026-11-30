@@ -66,8 +66,11 @@ GAME_OBJS := $(addprefix $(BUILD)/game/,$(patsubst %.c,%.o,$(filter-out $(GAME_T
              $(addprefix $(BUILD)/game/,$(patsubst %.c,%.twl.o,$(GAME_TWL)))
 REND_SRCS := $(wildcard $(REND)/src/*.c)
 NDS_SRCS  := $(wildcard $(ROOT)/dsi/src/*.c) $(REND_SRCS)
+# DSi glue that needs the game's headers (ultra64 types) compiles in the game world
+GLUE_SRCS := $(wildcard $(ROOT)/dsi/src/game/*.c)
+GLUE_OBJS := $(patsubst $(ROOT)/%.c,$(BUILD)/glue/%.o,$(GLUE_SRCS))
 NDS_OBJS  := $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.o,$(NDS_SRCS))
-OBJS      := $(GAME_OBJS) $(NDS_OBJS)
+OBJS      := $(GAME_OBJS) $(NDS_OBJS) $(GLUE_OBJS)
 
 .PHONY: all clean
 all: $(TARGET).nds
@@ -79,6 +82,10 @@ $(BUILD)/game/%.twl.o: $(GAME)/%.c
 $(BUILD)/game/%.o: $(GAME)/%.c
 	@mkdir -p $(dir $@)
 	@$(CC) $(GAME_CFLAGS) -MMD -MP -c -o $@ $< || (echo "FAIL: $<" && false)
+
+$(BUILD)/glue/%.o: $(ROOT)/%.c
+	@mkdir -p $(dir $@)
+	@$(CC) $(GAME_CFLAGS) -I$(REND)/include -MMD -MP -c -o $@ $< || (echo "FAIL: $<" && false)
 
 $(BUILD)/nds/%.o: $(ROOT)/%.c
 	@mkdir -p $(dir $@)

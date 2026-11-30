@@ -73,5 +73,6 @@ void rsp_init(RspState *st, const GeBackend *be, RspResolve resolve);
 int rsp_run(RspState *st, const Gfx *dl);
 void rsp_set_tex_cache(RspState *st, struct TexCache *c);
 void *rsp_resolve_simple(uint32_t w1, const uintptr_t seg[16]);
+void *rsp_resolve_dsi(uint32_t w1, const uintptr_t seg[16]);
 
 #endif

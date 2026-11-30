@@ -10,7 +10,7 @@ static unsigned sTris;
 
 void gfx_init(void) {
     ge_nds_init();
-    rsp_init(&sRsp, ge_nds_backend(), rsp_resolve_simple);
+    rsp_init(&sRsp, ge_nds_backend(), rsp_resolve_dsi);
     tex_cache_init(&sTex, ge_nds_backend());
     rsp_set_tex_cache(&sRsp, &sTex);
 }
