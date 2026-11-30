@@ -69,7 +69,7 @@ void rdp_load_tlut(RdpTex *t, uint32_t w0, uint32_t w1) {
     const uint8_t *s = t->img;
     if (!s) return;
     for (uint32_t i = 0; i < count && dest + i < 256; i++) t->tlut[dest + i] = (uint16_t)((tex_byte(s + i * 2) << 8) | tex_byte(s + i * 2 + 1));
-    t->tlut_gen++;
+    if (++t->tlut_gen == 0) t->tlut_gen = 1;
 }
 
 int rdp_tex_desc(const RdpTex *t, int tile, TexDesc *out) {
@@ -93,6 +93,7 @@ int rdp_tex_desc(const RdpTex *t, int tile, TexDesc *out) {
     out->line_bytes = l->line_bytes ? l->line_bytes : d->line_bytes;
     if (!out->line_bytes) out->line_bytes = (uint16_t)((w << siz_shift(d->siz)) >> (d->siz == G_IM_SIZ_4b));
     out->tlut = d->fmt != G_IM_FMT_CI ? 0 : d->siz == G_IM_SIZ_4b ? &t->tlut[(d->palette & 15) * 16] : t->tlut;
+    out->tlut_gen = t->tlut_gen;
     out->cms = d->cms;
     out->cmt = d->cmt;
     out->masks = d->masks;
