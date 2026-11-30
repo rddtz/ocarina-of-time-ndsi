@@ -31,8 +31,8 @@ void mtx_mul(const int32_t a[16], const int32_t b[16], int32_t out[16]) {
 }
 
 void mtx_ge_model(const int32_t m[16], int32_t out[16]) {
-    for (int i = 0; i < 12; i++) out[i] = sat32((int64_t)m[i] * 256);
-    for (int i = 12; i < 16; i++) out[i] = m[i] >> 4;
+    for (int i = 0; i < 12; i++) out[i] = sat32((int64_t)m[i] << (MTX_GE_VTX_SHIFT - MTX_GE_CLIP_SHIFT - 4));
+    for (int i = 12; i < 16; i++) out[i] = (m[i] + (1 << (MTX_GE_CLIP_SHIFT + 3))) >> (MTX_GE_CLIP_SHIFT + 4);
 }
 
 void mtx_ge_proj(const int32_t m[16], int32_t out[16]) {

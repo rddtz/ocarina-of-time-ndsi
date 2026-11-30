@@ -1,6 +1,6 @@
 /*
  * GeBackend for the DS geometry engine. Vertices arrive as raw N64 s16 and
- * are sent as v16; the model matrix already carries the 4096 scale.
+ * are sent as v16; the model matrix carries the 4096 scale (mtx_convert.h).
  * Texture VRAM: banks A+B as slots 0-1 (one 256KB space), bank E holds the
  * A5I3 gray palette. Uploads queue up and are copied after VBlank.
  * This file sees libnds only, never gbi.h (their u32 typedefs differ).
