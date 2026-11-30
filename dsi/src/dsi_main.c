@@ -85,12 +85,13 @@ int main(void) {
             PortDbgX("bus cycles / 1M loops", rsp_prof_clock() - t0);
         }
     }
+#ifdef DSI_DEBUG_CONSOLE
     {
-        /* the 3DS port draws the minimap on its touch screen; until the DSi bottom screen has a panel, keep it
-         * on the top screen like the N64 */
+        /* debug build: the bottom screen stays the log console, the minimap is drawn on the top screen like the N64 */
         extern int gPortMinimapOnBottom;
         gPortMinimapOnBottom = 0;
     }
+#endif
     gViConfigModeType = 0;
     say("Main()");
     Main(0);
@@ -102,6 +103,13 @@ int main(void) {
     Audio_InitSound();
     say("audio init done");
     say("graph loop");
+#ifndef DSI_DEBUG_CONSOLE
+    {
+        /* boot finished: the bottom screen becomes the touch panel (dsi_panel.c), as on the 3DS */
+        extern void dsi_panel_init(void);
+        dsi_panel_init();
+    }
+#endif
     Graph_ThreadEntry(0);
     halt("graph loop exited");
     return 0;

@@ -52,6 +52,15 @@ GAME_EXCLUDE := \
   src/boot/assert.c src/libc64/sleep.c src/code/sys_cfb.c src/boot/driverominit.c \
   src/code/z_nulltask.c \
   %_gc.c %_ique.c %_gc_%.c %_ique_%.c %_mq.c
+# Bottom screen: the touch panel (dsi/src/dsi_panel.c) by default; the debug log console with DSI_CONSOLE=1, or when
+# a debug flag that logs to the screen is given (DSI_QUIET, DSI_MISS_DUMP, DSI_RECT_DUMP, RSP_TP_LOG, RSP_TRI_LOG)
+DSI_CONSOLE ?= $(if $(filter -DDSI_QUIET% -DDSI_MISS_DUMP% -DDSI_RECT_DUMP% -DRSP_TP_LOG% -DRSP_TRI_LOG% \
+                 -DDSI_DEBUG_CONSOLE%,$(GAME_EXTRA) $(NDS_EXTRA)),1)
+ifneq ($(DSI_CONSOLE),)
+GAME_CFLAGS += -DDSI_DEBUG_CONSOLE
+NDS_CFLAGS  += -DDSI_DEBUG_CONSOLE
+endif
+
 GAME_DECOMP := $(filter-out $(GAME_EXCLUDE), \
     $(patsubst $(GAME)/%,%,$(shell find $(GAME)/src/code $(GAME)/src/audio $(GAME)/src/overlays $(GAME)/src/boot \
         $(GAME)/src/libu64 $(GAME)/src/libc64 $(GAME)/src/buffers -name '*.c' ! -name '*.inc.c'))) \
@@ -86,6 +95,17 @@ OBJS      := $(GAME_OBJS) $(NDS_OBJS) $(GLUE_OBJS)
 
 .PHONY: all clean
 all: $(TARGET).nds
+
+# the panel reads the game's port_minimap.h
+$(BUILD)/nds/dsi/src/dsi_panel.o: NDS_CFLAGS += -I$(GAME)/port/include
+# objects that depend on the console/panel choice are rebuilt when it changes
+MODE_STAMP := $(BUILD)/mode_$(if $(DSI_CONSOLE),console,panel).stamp
+$(MODE_STAMP):
+	@mkdir -p $(dir $@)
+	@rm -f $(BUILD)/mode_*.stamp
+	@touch $@
+$(BUILD)/nds/dsi/src/dsi_main.o $(BUILD)/nds/dsi/src/dsi_platform.o $(BUILD)/nds/dsi/src/dsi_panel.o \
+  $(BUILD)/glue/dsi/src/game/dsi_gfx.o: $(MODE_STAMP)
 
 $(BUILD)/game/%.twl.o: $(GAME)/%.c
 	@mkdir -p $(dir $@)

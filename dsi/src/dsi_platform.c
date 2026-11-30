@@ -18,20 +18,21 @@ void dsi_log(const char *s) {
 }
 
 int dsi_quiet; /* > 0: PortDbg only goes to the RAM log (a dump owns the screen) */
+extern int dsi_panel_on; /* the bottom screen is the touch panel (dsi_panel.c): logs go to the RAM log only */
 
 void PortDbg(const char *s) {
     dsi_log(s);
-    if (!dsi_quiet) fprintf(stderr, "%s\n", s);
+    if (!dsi_quiet && !dsi_panel_on) fprintf(stderr, "%s\n", s);
 }
 
 /* screen + RAM log, even when quiet */
 void dsi_print(const char *s) {
     dsi_log(s);
-    fprintf(stderr, "%s\n", s);
+    if (!dsi_panel_on) fprintf(stderr, "%s\n", s);
 }
 
 void dsi_screen_clear(void) {
-    consoleClear();
+    if (!dsi_panel_on) consoleClear();
 }
 void PortDbgX(const char *label, unsigned val) {
     char b[96];
@@ -149,6 +150,10 @@ unsigned short PortInput_GetPad(signed char *outX, signed char *outY) {
     if (k & KEY_X) b |= 0x0001;      /* C-right */
     if (k & KEY_Y) b |= 0x0002;      /* C-left */
     if (k & KEY_SELECT) b |= 0x0004; /* C-down */
+    {
+        extern unsigned short dsi_panel_poll(void);
+        b |= dsi_panel_poll(); /* touch panel: VIEW (C-up), C buttons, pause tabs (START) */
+    }
     return b;
 }
 
@@ -208,7 +213,12 @@ void dsi_pace(int rate) {
     static u32 last;
     if (rate < 1) rate = 1;
     if (rate > 6) rate = 6;
-    while ((u32)(sVBlanks - last) < (u32)rate) swiWaitForVBlank();
+    extern void dsi_panel_scan(void);
+    dsi_panel_scan(); /* touch panel taps between updates */
+    while ((u32)(sVBlanks - last) < (u32)rate) {
+        swiWaitForVBlank();
+        dsi_panel_scan();
+    }
     last = sVBlanks;
 }
 unsigned dsi_vblank_count(void) {
