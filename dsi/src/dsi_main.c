@@ -1,20 +1,32 @@
 /* DSi entry point: boots the game like game/port/src/3ds_main.c, on libnds. */
 #include <nds.h>
 #include <fat.h>
+#include <filesystem.h>
 #include <stdio.h>
 
-/* DSi mode mounts the SD card as sd:, DS mode (DLDI) as fat: */
-static const char *const kRomPaths[] = {"sd:/oot/oot_dsi.vrom", "fat:/oot/oot_dsi.vrom"};
+/* The asset image ships inside the .nds (NitroFS); a copy on the SD card (sd: on DSi, fat: via DLDI)
+ * is used when the .nds was built without it. */
+static const char *const kRomPaths[] = {"nitro:/oot/oot_dsi.vrom", "sd:/oot/oot_dsi.vrom", "fat:/oot/oot_dsi.vrom"};
 
 extern void PortDma_Init(const char *romPath);
 extern void Locale_Init(void);
 extern void Main(void *arg);
 extern void Graph_ThreadEntry(void *arg);
 extern int gViConfigModeType;
+extern void Audio_ResetSfx(void);
+extern void Audio_PortInitTables(void);
+extern void Audio_Init(void);
+extern void Audio_InitSound(void);
 extern void dsi_stderr_init(void *f);
+extern void dsi_log(const char *s);
+
+static void say(const char *msg) {
+    iprintf("%s\n", msg);
+    dsi_log(msg);
+}
 
 static void halt(const char *msg) {
-    iprintf("\n%s\n", msg);
+    say(msg);
     for (;;) swiWaitForVBlank();
 }
 
@@ -22,8 +34,13 @@ int main(void) {
     setCpuClock(true);
     consoleDemoInit();
     dsi_stderr_init(stderr);
-    iprintf("OoT DSi booting\n");
-    if (!fatInitDefault()) halt("SD card not found");
+    say("OoT DSi booting");
+    /* the result also covers fat: (DLDI), absent on a DSi: try the files anyway */
+    int fat_ok = fatInitDefault();
+    int nitro_ok = nitroFSInit(NULL);
+    char line[64];
+    siprintf(line, "dsi %d fat %d nitro %d", isDSiMode() ? 1 : 0, fat_ok, nitro_ok);
+    say(line);
     const char *rom = 0;
     for (unsigned i = 0; i < sizeof(kRomPaths) / sizeof(kRomPaths[0]) && !rom; i++) {
         FILE *f = fopen(kRomPaths[i], "rb");
@@ -33,13 +50,20 @@ int main(void) {
         }
     }
     if (!rom) halt("missing /oot/oot_dsi.vrom on the SD card");
-    iprintf("assets: %s\n", rom);
+    say(rom);
     PortDma_Init(rom);
     Locale_Init();
     gViConfigModeType = 0;
-    iprintf("Main()\n");
+    say("Main()");
     Main(0);
-    iprintf("graph loop\n");
+    /* as game/port/src/3ds_main.c: without these the SFX bank lists hold garbage and
+     * Audio_StopSfx* walks them forever; Audio_Init sets up the audio heap and spec */
+    Audio_ResetSfx();
+    Audio_PortInitTables();
+    Audio_Init();
+    Audio_InitSound();
+    say("audio init done");
+    say("graph loop");
     Graph_ThreadEntry(0);
     halt("graph loop exited");
     return 0;

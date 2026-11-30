@@ -97,10 +97,17 @@ $(BUILD)/asset_syms.ld: $(OBJS) $(ROOT)/tools/mksyms.py
 
 $(TARGET).elf: $(OBJS) $(BUILD)/asset_syms.ld
 	$(CC) $(ARCH) -specs=$(DEVKITPRO)/calico/share/ds9.specs -L$(DEVKITPRO)/calico/lib -Wl,-Map,$(BUILD)/oot.map \
-	  -o $@ $(OBJS) $(GAME)/port/rom_symbols.ld $(GAME)/port/audio_syms_stub.ld $(BUILD)/asset_syms.ld -L$(LIBNDS)/lib -L$(DEVKITPRO)/calico/lib -lfat -lnds9 -lcalico_ds9 -lm
+	  -o $@ $(OBJS) $(GAME)/port/rom_symbols.ld $(GAME)/port/audio_syms_stub.ld $(BUILD)/asset_syms.ld -L$(LIBNDS)/lib -L$(DEVKITPRO)/calico/lib -lfilesystem -lfat -lnds9 -lcalico_ds9 -lm
 
-$(TARGET).nds: $(TARGET).elf
-	ndstool -c $@ -9 $< $(_ARM7_ELF)
+# NitroFS: the asset image (tools/mkvrom.py) rides inside the .nds as nitro:/oot/oot_dsi.vrom
+VROM  := $(GAME)/build/dsi/oot_dsi.vrom
+NITRO := $(BUILD)/nitro
+$(NITRO)/oot/oot_dsi.vrom: $(VROM)
+	@mkdir -p $(dir $@)
+	ln -f $< $@
+
+$(TARGET).nds: $(TARGET).elf $(NITRO)/oot/oot_dsi.vrom
+	ndstool -c $@ -9 $< $(_ARM7_ELF) -d $(NITRO)
 
 clean:
 	rm -rf $(BUILD) $(TARGET).elf $(TARGET).nds

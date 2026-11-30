@@ -5,12 +5,26 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ---- logging ---- */
+/* ---- logging: bottom screen + a RAM ring read over GDB (g_dsi_log) ---- */
+char g_dsi_log[16384];
+unsigned g_dsi_log_len;
+
+void dsi_log(const char *s) {
+    while (*s) {
+        g_dsi_log[g_dsi_log_len++ % sizeof(g_dsi_log)] = *s++;
+    }
+    g_dsi_log[g_dsi_log_len++ % sizeof(g_dsi_log)] = '\n';
+    g_dsi_log[g_dsi_log_len % sizeof(g_dsi_log)] = 0;
+}
+
 void PortDbg(const char *s) {
+    dsi_log(s);
     fprintf(stderr, "%s\n", s);
 }
 void PortDbgX(const char *label, unsigned val) {
-    fprintf(stderr, "%s %08x\n", label, val);
+    char b[96];
+    snprintf(b, sizeof(b), "%s %08x", label, val);
+    PortDbg(b);
 }
 void PortLogFast(const char *s) {
     PortDbg(s);
