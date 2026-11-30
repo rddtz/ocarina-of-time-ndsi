@@ -29,10 +29,15 @@ static int sPalQueued;
  * avoids double blending). The N64 blends layer over layer (text over a translucent window), so each state
  * change takes the next ID. */
 static unsigned sPolyId;
+/* POLYGON_ATTR bits libnds does not name. The N64 clips at the far plane and draws polygons of any size; the
+ * DS by default hides a whole polygon that crosses the far plane (bit 12 = 0) and 1-dot polygons behind
+ * DISP_1DOT_DEPTH (bit 13 = 0). */
+#define POLY_FAR_CLIP (1 << 12)
+#define POLY_1DOT_SHOW (1 << 13)
 static u32 poly_fmt(int mode, int alpha) {
     u32 cull = mode == GE_CULL_BACK ? POLY_CULL_BACK : mode == GE_CULL_FRONT ? POLY_CULL_FRONT : POLY_CULL_NONE;
     sPolyId = (sPolyId + 1) & 63;
-    return POLY_ALPHA(alpha) | cull | POLY_ID(sPolyId);
+    return POLY_ALPHA(alpha) | cull | POLY_ID(sPolyId) | POLY_FAR_CLIP | POLY_1DOT_SHOW;
 }
 
 static void load4x4(const int32_t m[16]) {
@@ -105,11 +110,17 @@ static void begin_frame(void *ctx) {
 }
 
 /* per-frame GE usage: peak polygon and vertex RAM entries, frames over the 2048/6144 limit */
-static unsigned sPolyPeak, sVtxPeak, sOverflows;
+static unsigned sPolyPeak, sVtxPeak, sOverflows, sSyncLinePeak;
 
 void ge_nds_ram_take(unsigned out[3]) {
     out[0] = sPolyPeak, out[1] = sVtxPeak, out[2] = sOverflows;
     sPolyPeak = sVtxPeak = sOverflows = 0;
+}
+
+unsigned ge_nds_sync_line_take(void) {
+    unsigned l = sSyncLinePeak;
+    sSyncLinePeak = 0;
+    return l;
 }
 
 static void end_frame(void *ctx) {
@@ -127,6 +138,12 @@ static void end_frame(void *ctx) {
     glFlush(GL_TRANS_MANUALSORT); /* translucent polygons in submission order, as the N64 paints them */
     swiWaitForVBlank();
     ge_nds_tex_sync();
+    {
+        /* the 3D engine starts rendering the swapped list in VBlank (line 215 on hardware): texture VRAM must
+         * be mapped back by then */
+        unsigned line = REG_VCOUNT;
+        if (line > sSyncLinePeak) sSyncLinePeak = line;
+    }
 }
 
 static void set_viewport(void *ctx, int x, int y, int w, int h) {
