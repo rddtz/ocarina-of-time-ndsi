@@ -93,28 +93,27 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
         light_prepare(&st->lights, st->model[st->model_top], st->light_coeff);
         st->lights_dirty = 0;
     }
-    for (uint32_t i = 0; i < n; i++) {
+    st->cnt.vtx_loaded += n;
+    RspVtx *d = &st->vtx[end - n];
+    for (uint32_t i = 0; i < n; i++, d++) {
         const Vtx_t *s = &src[i].v;
-        RspVtx *d = &st->vtx[end - n + i];
         d->stamp = 0;
-        st->cnt.vtx_loaded++;
         d->v.x = s->ob[0];
         d->v.y = s->ob[1];
         d->v.z = s->ob[2];
         d->v.s = s->tc[0];
         d->v.t = s->tc[1];
-        d->v.r = s->cn[0];
-        d->v.g = s->cn[1];
-        d->v.b = s->cn[2];
+        uint8_t r = s->cn[0], g = s->cn[1], b = s->cn[2];
         d->v.a = s->cn[3];
-        d->nx = (int8_t)s->cn[0];
-        d->ny = (int8_t)s->cn[1];
-        d->nz = (int8_t)s->cn[2];
+        d->nx = (int8_t)r;
+        d->ny = (int8_t)g;
+        d->nz = (int8_t)b;
         if (lighting) {
             uint8_t rgb[3];
-            light_vertex(&st->lights, st->light_coeff, d->nx, d->ny, d->nz, rgb);
-            d->v.r = rgb[0], d->v.g = rgb[1], d->v.b = rgb[2];
+            light_vertex(&st->lights, st->light_coeff, (int8_t)r, (int8_t)g, (int8_t)b, rgb);
+            r = rgb[0], g = rgb[1], b = rgb[2];
         }
+        d->v.r = r, d->v.g = g, d->v.b = b;
     }
 }
 
