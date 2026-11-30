@@ -7,8 +7,13 @@ address, so its internal pointers stay segmented. The binary goes to the
 segment's VROM offset in a copy of the decompressed N64 ROM; everything else
 (code, audio sequences, sample banks) keeps the ROM bytes.
 
+Segment addresses are tagged with 0xF in the top nibble (0x06001234 ->
+0xF6001234). The game only reads bits 24-27 (segment) and 0-23 (offset), so it
+behaves as on N64, while the DSi can tell a segment reference from a RAM
+pointer (0x02xxxxxx main RAM, 0x0Bxxxxxx DTCM) without guessing.
+
 Each linked segment is checked against the N64 ELF: same size, and every
-symbol at the same address.
+symbol at the same (tagged) address.
 
 Usage: tools/mkvrom.py [-j N]   (run from anywhere; needs `make setup` + N64 build)
 """
@@ -45,6 +50,14 @@ DEFS = ("-D__3DS__ -DCOMPILER_GCC -DNON_MATCHING -DAVOID_UB -DPLATFORM_N64=1 -DP
 ASSET_FLAGS = ["-std=gnu90", "-O2", "-fno-strict-aliasing", "-funsigned-char", "-Wno-implicit-function-declaration",
                "-Wno-builtin-declaration-mismatch", "-Wno-multichar", "-fno-toplevel-reorder",
                "-fno-zero-initialized-in-bss", "-Dconst=", "-fno-common"]
+
+
+SEG_TAG = 0xF0000000
+
+
+def tag(addr):
+    """N64 segment address -> DSi tagged form; other addresses unchanged."""
+    return addr | SEG_TAG if 0x01000000 <= addr < 0x10000000 else addr
 
 
 def run(cmd, **kw):
@@ -117,7 +130,7 @@ def defined_in(objs):
 
 
 def link_segment(name, objs, syms):
-    vram = syms[f"_{name}SegmentStart"]
+    vram = tag(syms[f"_{name}SegmentStart"])
     size = syms[f"_{name}SegmentRomEnd"] - syms[f"_{name}SegmentRomStart"]
     undef = set()
     for line in run([NM, "-u"] + objs).splitlines():
@@ -137,7 +150,7 @@ def link_segment(name, objs, syms):
             f.write("    . = ALIGN(0x10);\n")
         f.write("  }\n  /DISCARD/ : { *(.bss*) *(COMMON) *(.comment) *(.ARM*) *(.note*) }\n}\n")
         for u in sorted(undef):
-            f.write("%s = 0x%08X;\n" % (u, syms[u]))
+            f.write("%s = 0x%08X;\n" % (u, tag(syms[u])))
     elf = os.path.join(SEG_DIR, name + ".elf")
     binf = os.path.join(SEG_DIR, name + ".bin")
     run([LD, "-T", ld_path, "--no-warn-rwx-segments", "-o", elf] + objs)
@@ -149,7 +162,7 @@ def link_segment(name, objs, syms):
     bad = 0
     for line in run([NM, "--defined-only", elf]).splitlines():
         p = line.split()
-        if len(p) == 3 and p[2] in syms and p[1] in "dDtTrRbB" and int(p[0], 16) != syms[p[2]]:
+        if len(p) == 3 and p[2] in syms and p[1] in "dDtTrRbB" and int(p[0], 16) != tag(syms[p[2]]):
             bad += 1
     if bad:
         return f"{name}: {bad} symbols at a different address"
