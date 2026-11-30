@@ -36,10 +36,13 @@ static unsigned sPolyId;
 #define POLY_FAR_CLIP (1 << 12)
 #define POLY_1DOT_SHOW (1 << 13)
 static int sPolyFog; /* POLY_FOG for the triangles that follow (set_poly_fog) */
+#define POLY_DEPTH_EQUAL (1 << 14) /* draw where the depth equals the buffer's (second texture pass) */
+static int sPolyEqual; /* POLY_DEPTH_EQUAL for the triangles that follow (set_poly_equal) */
 static u32 poly_fmt(int mode, int alpha) {
     u32 cull = mode == GE_CULL_BACK ? POLY_CULL_BACK : mode == GE_CULL_FRONT ? POLY_CULL_FRONT : POLY_CULL_NONE;
     sPolyId = (sPolyId + 1) & 63;
-    return POLY_ALPHA(alpha) | cull | POLY_ID(sPolyId) | POLY_FAR_CLIP | POLY_1DOT_SHOW | (sPolyFog ? POLY_FOG : 0);
+    return POLY_ALPHA(alpha) | cull | POLY_ID(sPolyId) | POLY_FAR_CLIP | POLY_1DOT_SHOW | (sPolyFog ? POLY_FOG : 0) |
+           (sPolyEqual ? POLY_DEPTH_EQUAL : 0);
 }
 
 /* Fog registers are read while the rendering engine draws, which starts shortly after the VBlank that swaps
@@ -56,6 +59,11 @@ static void set_fog(void *ctx, const GeFog *f) {
 static void set_poly_fog(void *ctx, int on) {
     (void)ctx;
     sPolyFog = on;
+}
+
+static void set_poly_equal(void *ctx, int on) {
+    (void)ctx;
+    sPolyEqual = on;
 }
 
 static void fog_latch(void) {
@@ -576,6 +584,7 @@ static const GeBackend sBackend = {
     .set_clear = set_clear,
     .set_fog = set_fog,
     .set_poly_fog = set_poly_fog,
+    .set_poly_equal = set_poly_equal,
     .set_depth = set_depth,
 };
 

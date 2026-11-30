@@ -252,9 +252,21 @@ static int tile_scale(const RdpTile *t) {
  * shift 3 against shift 15) would otherwise show as big blocks of color. */
 static int draw_tile(const RspState *st, int mask) {
     int t0 = st->tex_tile & 7, t1 = (t0 + 1) & 7;
+    if (st->tp_on) return st->tp_on == 2 ? t1 : t0; /* 1: two passes, 2: TEXEL1 alone, 3: TEXEL0 alone */
     if (!(mask & 2)) return t0;
     if (!(mask & 1)) return t1;
     return tile_scale(&st->rdp.tile[t1]) < tile_scale(&st->rdp.tile[t0]) ? t1 : t0;
+}
+
+unsigned rsp_tp_stats[3]; /* debug: two-pass triangles, one-texel states, rejected states */
+extern void dsi_print(const char *s) __attribute__((weak));
+/* see cc_two_pass_alpha: opaque surfaces only (the second pass's alpha is the factor) */
+static int two_pass_alpha(RspState *st, int two) {
+    if ((st->other_l & FORCE_BL) || cycle_type(st) == G_CYC_COPY) return -1;
+    CcInputs in;
+    for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i], in.shade[i] = 255;
+    in.prim_lod = st->prim_lod;
+    return cc_two_pass_alpha(st->combine, two, &in);
 }
 
 static void flush_tex(RspState *st) {
@@ -263,6 +275,37 @@ static void flush_tex(RspState *st) {
     PROF_BEGIN();
     int two = two_cycle(st);
     int mask = st->tex_on ? cc_texel_mask(st->combine, two) : 0;
+    st->tp_on = 0;
+    if (mask == 3) {
+        int k = two_pass_alpha(st, two);
+        if (k < 0) {
+            rsp_tp_stats[2]++;
+#ifdef RSP_TP_LOG
+            static int sLogged;
+            static uint64_t sSeen[RSP_TP_LOG];
+            int dup = 0;
+            for (int i = 0; i < sLogged; i++) dup |= sSeen[i] == st->combine;
+            if (!dup && sLogged < RSP_TP_LOG && dsi_print) {
+                char b[48];
+                sSeen[sLogged++] = st->combine;
+                snprintf(b, sizeof b, "T %06lx%08lx %d bl%d\n", (unsigned long)(st->combine >> 32),
+                         (unsigned long)(uint32_t)st->combine, two, !!(st->other_l & FORCE_BL));
+                dsi_print(b);
+            }
+#endif
+        }
+        if (k == 31) st->tp_on = 2;                /* all TEXEL1 */
+        else if (k > 0) st->tp_on = 1, st->tp_alpha = (uint8_t)k;
+        else if (k == 0) st->tp_on = 3;            /* all TEXEL0 */
+        if (st->tp_on) st->shade_stamp++;          /* texture coordinates follow the pass-1 tile */
+        if (st->tp_on > 1) rsp_tp_stats[1]++;
+        if (st->tp_on == 1) {
+            TexDesc d;
+            int t1 = (st->tex_tile + 1) & 7;
+            st->tp_tex1 = rdp_tex_desc(&st->rdp, t1, &d) ? 0 : tex_cache_get(st->tcache, &d);
+            if (!st->tp_tex1) st->tp_on = 3;
+        }
+    }
     st->draw_tile = (uint8_t)draw_tile(st, mask);
     const GeTex *baked = mask && cycle_type(st) != G_CYC_COPY ? tri_bake(st, two, mask) : 0;
     st->tex_baked = baked != 0;
@@ -272,6 +315,7 @@ static void flush_tex(RspState *st) {
         st->tex_bound = baked, st->tex_bound_valid = 1;
     } else {
         bind_tile(st, st->draw_tile, mask != 0);
+        st->tp_tex0 = st->tex_bound;
     }
     PROF_END(st, PROF_TEX);
 }
@@ -353,6 +397,7 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         st->be->triangle(st->be->ctx, &st->vtx[a].v, &st->vtx[b].v, &st->vtx[c].v);
         return;
     }
+    flush_tex(st); /* before shading: it picks the tile the texture coordinates follow */
     const GeVtx *va = shaded(st, a);
     /* N64: only a blending render mode (FORCE_BL) makes the combiner alpha a transparency; otherwise the
      * surface is opaque, and with G_FOG the shade alpha is the fog factor anyway */
@@ -361,11 +406,31 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     const GeVtx *vb = shaded(st, b), *vc = shaded(st, c);
     flush_model(st);
     flush_depth(st);
-    flush_tex(st);
     flush_poly(st, alpha31, flush_fog(st));
     st->cnt.tris++;
     PROF_BEGIN_F();
-    st->be->triangle(st->be->ctx, va, vb, vc);
+    if (st->tp_on == 1) {
+        rsp_tp_stats[0]++;
+        if (st->tex_bound != st->tp_tex0) st->be->bind_texture(st->be->ctx, st->tp_tex0), st->tex_bound = st->tp_tex0;
+        st->be->triangle(st->be->ctx, va, vb, vc);
+        /* pass 2: TEXEL1's texture and coordinates, alpha k, over the same depth */
+        const RdpTile *t1 = &st->rdp.tile[(st->tex_tile + 1) & 7];
+        GeVtx p[3] = {*va, *vb, *vc};
+        const uint32_t ix[3] = {a, b, c};
+        for (int i = 0; i < 3; i++) {
+            p[i].s = tex_coord(st->vtx[ix[i]].v.s, st->tex_sc, t1->shifts, t1->uls);
+            p[i].t = tex_coord(st->vtx[ix[i]].v.t, st->tex_tc, t1->shiftt, t1->ult);
+        }
+        st->be->bind_texture(st->be->ctx, st->tp_tex1);
+        st->tex_bound = st->tp_tex1;
+        if (st->be->set_poly_equal) st->be->set_poly_equal(st->be->ctx, 1);
+        st->be->set_poly(st->be->ctx, cull_mode(st->geometry_mode), st->tp_alpha);
+        st->be->triangle(st->be->ctx, &p[0], &p[1], &p[2]);
+        if (st->be->set_poly_equal) st->be->set_poly_equal(st->be->ctx, 0);
+        st->poly_sent = -1; /* pass 1 of the next triangle sets its own */
+    } else {
+        st->be->triangle(st->be->ctx, va, vb, vc);
+    }
     PROF_END_F(st, PROF_GE);
 }
 
@@ -668,11 +733,11 @@ static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
         case G_SETPRIMCOLOR:
             color8(w1, st->prim);
             st->prim_lod = (uint8_t)w0;
-            if (st->tex_baked) st->tex_dirty = 1; /* the baked texture depends on prim */
+            if (st->tex_baked || st->tp_on) st->tex_dirty = 1; /* baked texture / pass-2 alpha depend on prim */
             return 1;
         case G_SETENVCOLOR:
             color8(w1, st->env);
-            if (st->tex_baked) st->tex_dirty = 1;
+            if (st->tex_baked || st->tp_on) st->tex_dirty = 1;
             return 1;
         case G_SETFOGCOLOR:
             color8(w1, st->fog_color);

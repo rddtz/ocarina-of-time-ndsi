@@ -40,11 +40,15 @@ void cc_eval(uint64_t combine, int two_cycle, const CcInputs *in, uint8_t out_rg
 int cc_uses_texture(uint64_t combine, int two_cycle);
 /* bit 0: TEXEL0 (or its alpha) is read, bit 1: TEXEL1 */
 int cc_texel_mask(uint64_t combine, int two_cycle);
+/* as cc_texel_mask, for the color (not alpha) part only */
+int cc_texel_mask_color(uint64_t combine, int two_cycle);
 /* the color (not alpha) part reads a texel: otherwise the texture only supplies alpha */
 int cc_color_reads_texel(uint64_t combine, int two_cycle);
 
 /* p compiled by cc_compile_tex: the texels enter a channel other than as a factor (or two texels meet), so
  * texture * vertex color cannot give the result (tri_bake.c). Bit 0: in the color, bit 1: in the alpha. */
 int cc_prog_needs_bake(const CcProg *p);
+/* cc_analyze.c: lerp(TEXEL0, TEXEL1, k) * X drawn as two passes; pass-2 alpha 0-31, -1: not that form */
+int cc_two_pass_alpha(uint64_t combine, int two, const CcInputs *in);
 
 #endif

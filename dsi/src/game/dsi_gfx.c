@@ -155,6 +155,13 @@ void PortGfx_RunTask(OSTask *task) {
             PortDbgX("  skip budget", b[3]);
         }
         {
+            extern unsigned rsp_tp_stats[3];
+            PortDbgX(" 2pass tris", rsp_tp_stats[0] / 60);
+            PortDbgX("  1-texel states", rsp_tp_stats[1] / 60);
+            PortDbgX("  rejected states", rsp_tp_stats[2] / 60);
+            memset(rsp_tp_stats, 0, sizeof rsp_tp_stats);
+        }
+        {
             extern unsigned ge_nds_layer_stats[3];
             PortDbgX(" layer pieces", ge_nds_layer_stats[0] / 60);
             PortDbgX("  split/clipped", ge_nds_layer_stats[1] / 60);
