@@ -156,5 +156,9 @@ void PortGfx_RunTask(OSTask *task) {
             PortDbgX("  pack", fp);
             PortDbgX("  vram", fv);
         }
+        {
+            extern unsigned gDsiJpegMs;
+            PortDbgX(" last jpeg ms", gDsiJpegMs);
+        }
     }
 }
