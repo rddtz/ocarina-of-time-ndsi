@@ -491,6 +491,10 @@ static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip
     uint32_t lrx = (w0 >> 12) & 0xFFF, lry = w0 & 0xFFF, ulx = (w1 >> 12) & 0xFFF, uly = w1 & 0xFFF;
     uint32_t cyc = cycle_type(st);
     if (cyc == G_CYC_COPY || cyc == G_CYC_FILL) lrx += 4, lry += 4; /* inclusive lower-right */
+    /* full-screen fills in 1/2-cycle mode end at 319 / 239 exclusive (z_kankyo.c, fades): the N64 VI crops that
+     * last column/row, the 320 -> 256 mapping would leave a whole DS column uncovered */
+    if (lrx >= 319 * 4 && lrx < 320 * 4) lrx = 320 * 4;
+    if (lry >= 239 * 4 && lry < 240 * 4) lry = 240 * 4;
     if (lrx <= ulx || lry <= uly) {
         rect_dropped(st, "size", w1);
         return;
