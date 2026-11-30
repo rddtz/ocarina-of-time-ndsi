@@ -7,6 +7,7 @@
  */
 #include <nds.h>
 #include <stdio.h>
+#include <nds/arm9/postest.h>
 #include "ge_nds.h"
 
 #define QUEUE_MAX 256
@@ -171,7 +172,8 @@ static void end_frame(void *ctx) {
             GFX_CONTROL |= 1 << 13; /* acknowledge */
         }
     }
-    glFlush(GL_TRANS_MANUALSORT); /* translucent polygons in submission order, as the N64 paints them */
+    /* translucent polygons in submission order, as the N64 paints them; depth = clip W (set_depth) */
+    glFlush(GL_TRANS_MANUALSORT | GL_WBUFFERING);
     fog_latch();
     swiWaitForVBlank();
     fog_apply();
@@ -220,11 +222,98 @@ static inline void vertex(const GeVtx *v) {
     glVertex3v16(v->x, v->y, v->z);
 }
 
+/* Depth (set_depth). The frame is W-buffered: a pixel's depth is its clip W (20.12, 24 bits), linear in distance,
+ * so far geometry does not z-fight. No-z layers and decals rewrite each vertex's clip coordinates with the position
+ * test hijack of the SM64 DS port (Hydr8gon; sm64-DSi / Kuratius sm64, src/nds/nds_renderer.c): POS_TEST projects
+ * the vertex with the current matrices, then it is sent as (1, 1, 1) through an identity modelview and the
+ * projection diag(X', Y', Z', W'). Scaling X, Y, Z with W keeps the screen position. */
+static int sDepthMode;
+static int32_t sDepth;
+
+static void set_depth(void *ctx, int mode, int32_t d) {
+    (void)ctx;
+    sDepthMode = mode;
+    sDepth = d;
+}
+
+/* DECAL lift: W' = W - DECAL_LIFT - W / 1024. W-buffer depth keeps 16 bits of the polygon's largest W, so a big
+ * ground polygon reaching 2^20 (4096 N64 units at MTX_GE_CLIP_SHIFT 4) has depth steps of 256: a decal
+ * on it needs 2 steps (2 N64 units). */
+#define DECAL_LIFT 512
+
+static int32_t sat(int64_t v) {
+    return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : (int32_t)v;
+}
+
+/* v * num / den (den > 0) */
+static int32_t mul_div(int32_t v, int32_t num, int32_t den) {
+    return sat(div64((int64_t)v * num, den));
+}
+
+/* a vertex at clip coordinates (x, y, z, w): needs the identity modelview, the projection matrix selected */
+static void vertex_clip(int32_t x, int32_t y, int32_t z, int32_t w) {
+    const int32_t m[16] = {x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, w};
+    load4x4(m);
+    glVertex3v16(1 << 12, 1 << 12, 1 << 12);
+}
+
+static void pos_test(const GeVtx *v, int32_t c[4]) {
+    PosTest(v->x, v->y, v->z);
+    c[0] = GFX_POS_RESULT[0], c[1] = GFX_POS_RESULT[1], c[2] = GFX_POS_RESULT[2], c[3] = GFX_POS_RESULT[3];
+}
+
+/* clip coordinates c[3][4] -> the ones sent; 0: nothing to draw */
+static int depth_rewrite(int32_t c[3][4]) {
+    int32_t lo = c[0][3], hi = c[0][3];
+    for (int i = 1; i < 3; i++) {
+        if (c[i][3] < lo) lo = c[i][3];
+        if (c[i][3] > hi) hi = c[i][3];
+    }
+    if (hi <= 0) return 0; /* behind the camera */
+    int mode = sDepthMode;
+    if (mode == GE_DEPTH_FLAT && (lo <= 0 || hi > lo * 16)) mode = GE_DEPTH_FAR; /* X / W would blow up */
+    for (int i = 0; i < 3; i++) {
+        int32_t *v = c[i], w = v[3];
+        if (mode == GE_DEPTH_DECAL) {
+            if (w <= 0) continue;
+            int32_t w2 = w > 4 * DECAL_LIFT ? w - DECAL_LIFT - (w >> 10) : w - (w >> 2);
+            v[0] = mul_div(v[0], w2, w), v[1] = mul_div(v[1], w2, w), v[2] = mul_div(v[2], w2, w);
+            v[3] = w2;
+        } else {
+            int32_t den = mode == GE_DEPTH_FLAT ? w : hi;
+            v[0] = mul_div(v[0], sDepth, den), v[1] = mul_div(v[1], sDepth, den);
+            v[2] = 0; /* ndc z 0: no near / far clipping, as the N64 draws no-z polygons */
+            v[3] = mode == GE_DEPTH_FLAT ? sDepth : mul_div(w, sDepth, hi);
+        }
+    }
+    return 1;
+}
+
 static void triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c) {
     (void)ctx;
-    vertex(a);
-    vertex(b);
-    vertex(c);
+    if (sDepthMode == GE_DEPTH_GAME) {
+        vertex(a);
+        vertex(b);
+        vertex(c);
+        return;
+    }
+    const GeVtx *v[3] = {a, b, c};
+    int32_t clip[3][4];
+    for (int i = 0; i < 3; i++) pos_test(v[i], clip[i]);
+    if (!depth_rewrite(clip)) return;
+    MATRIX_CONTROL = GL_MODELVIEW;
+    MATRIX_PUSH = 0;
+    MATRIX_IDENTITY = 0;
+    MATRIX_CONTROL = GL_PROJECTION;
+    MATRIX_PUSH = 0;
+    for (int i = 0; i < 3; i++) {
+        glColor3b(v[i]->r, v[i]->g, v[i]->b);
+        glTexCoord2t16(v[i]->s, v[i]->t);
+        vertex_clip(clip[i][0], clip[i][1], clip[i][2], clip[i][3]);
+    }
+    MATRIX_POP = 1;
+    MATRIX_CONTROL = GL_MODELVIEW;
+    MATRIX_POP = 1;
 }
 
 static void tex_upload(void *ctx, uint32_t vram_off, const void *data, uint32_t bytes) {
@@ -273,7 +362,7 @@ static void bind_texture(void *ctx, const GeTex *t) {
 extern void dsi_print(const char *s) __attribute__((weak));
 int ge_nds_dump_rects;
 
-/* Screen quad in NDC with identity matrices over the full screen. */
+/* Screen quad over the full screen, at its layer depth. */
 static void rect(void *ctx, const GeRect *r) {
     (void)ctx;
     if (ge_nds_dump_rects > 0 && dsi_print) {
@@ -288,7 +377,6 @@ static void rect(void *ctx, const GeRect *r) {
     }
     glMatrixMode(GL_PROJECTION);
     glPushMatrix();
-    glLoadIdentity();
     glMatrixMode(GL_MODELVIEW);
     glPushMatrix();
     glLoadIdentity();
@@ -297,17 +385,22 @@ static void rect(void *ctx, const GeRect *r) {
     glPolyFmt(poly_fmt(GE_CULL_NONE, a ? a : 1));
     glBegin(GL_QUAD);
     glColor3b(r->r, r->g, r->b);
-    int16_t x0 = (int16_t)(r->x0 * 32 - 4096), x1 = (int16_t)(r->x1 * 32 - 4096);
-    int16_t y0 = (int16_t)(4096 - r->y0 * 8192 / 192), y1 = (int16_t)(4096 - r->y1 * 8192 / 192);
+    /* clip coordinates at depth W = r->z (W-buffer), hijacked as in triangle(). The GE maps x to
+     * floor((X + W) * 128 / W) and y to floor((W - Y) * 96 / W): X = ceil(x * W / 128) - W lands exactly on
+     * pixel x for any W > 128 */
+    int32_t w = r->z;
+    int32_t x0 = (int32_t)(((int64_t)r->x0 * w + 127) / 128) - w, x1 = (int32_t)(((int64_t)r->x1 * w + 127) / 128) - w;
+    int32_t y0 = w - (int32_t)(((int64_t)r->y0 * w + 95) / 96), y1 = w - (int32_t)(((int64_t)r->y1 * w + 95) / 96);
+    MATRIX_CONTROL = GL_PROJECTION;
     /* ul, ll, lr, ur: counter-clockwise on screen */
     glTexCoord2t16(r->s[0], r->t[0]);
-    glVertex3v16(x0, y0, r->z);
+    vertex_clip(x0, y0, 0, w);
     glTexCoord2t16(r->s[2], r->t[2]);
-    glVertex3v16(x0, y1, r->z);
+    vertex_clip(x0, y1, 0, w);
     glTexCoord2t16(r->s[3], r->t[3]);
-    glVertex3v16(x1, y1, r->z);
+    vertex_clip(x1, y1, 0, w);
     glTexCoord2t16(r->s[1], r->t[1]);
-    glVertex3v16(x1, y0, r->z);
+    vertex_clip(x1, y0, 0, w);
     glEnd();
     glMatrixMode(GL_PROJECTION);
     glPopMatrix(1);
@@ -339,6 +432,7 @@ static const GeBackend sBackend = {
     .set_clear = set_clear,
     .set_fog = set_fog,
     .set_poly_fog = set_poly_fog,
+    .set_depth = set_depth,
 };
 
 const GeBackend *ge_nds_backend(void) {
