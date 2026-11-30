@@ -104,9 +104,26 @@ static void begin_frame(void *ctx) {
     glBegin(GL_TRIANGLES);
 }
 
+/* per-frame GE usage: peak polygon and vertex RAM entries, frames over the 2048/6144 limit */
+static unsigned sPolyPeak, sVtxPeak, sOverflows;
+
+void ge_nds_ram_take(unsigned out[3]) {
+    out[0] = sPolyPeak, out[1] = sVtxPeak, out[2] = sOverflows;
+    sPolyPeak = sVtxPeak = sOverflows = 0;
+}
+
 static void end_frame(void *ctx) {
     (void)ctx;
     glEnd();
+    {
+        unsigned p = GFX_POLYGON_RAM_USAGE, v = GFX_VERTEX_RAM_USAGE;
+        if (p > sPolyPeak) sPolyPeak = p;
+        if (v > sVtxPeak) sVtxPeak = v;
+        if (GFX_CONTROL & (1 << 13)) { /* RAM overflow: the rest of the frame was dropped */
+            sOverflows++;
+            GFX_CONTROL |= 1 << 13; /* acknowledge */
+        }
+    }
     glFlush(GL_TRANS_MANUALSORT); /* translucent polygons in submission order, as the N64 paints them */
     swiWaitForVBlank();
     ge_nds_tex_sync();

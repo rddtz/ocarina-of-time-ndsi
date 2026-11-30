@@ -11,5 +11,7 @@ void ge_nds_init(void);
 /* Copies queued texture uploads to VRAM; call right after VBlank (end_frame does). */
 void ge_nds_tex_sync(void);
 int ge_nds_queue_dropped(void);
+/* peak polygon RAM, peak vertex RAM, overflowed frames since the last call */
+void ge_nds_ram_take(unsigned out[3]);
 
 #endif
