@@ -120,3 +120,23 @@ void gfx_texture_cache_invalidate_range(const void *start, u32 size) { (void)sta
 typedef struct { void *romStart, *romEnd, *native; } VromMapEntry;
 VromMapEntry gVromMap[1];
 u32 gVromMapCount = 0;
+
+/* ---- frame pacing: one game update lasts at least R_UPDATE_RATE retraces, as on N64 ---- */
+static volatile u32 sVBlanks;
+static void on_vblank(void) {
+    sVBlanks++;
+}
+void dsi_pace_init(void) {
+    irqSet(IRQ_VBLANK, on_vblank);
+    irqEnable(IRQ_VBLANK);
+}
+void dsi_pace(int rate) {
+    static u32 last;
+    if (rate < 1) rate = 1;
+    if (rate > 6) rate = 6;
+    while ((u32)(sVBlanks - last) < (u32)rate) swiWaitForVBlank();
+    last = sVBlanks;
+}
+unsigned dsi_vblank_count(void) {
+    return sVBlanks;
+}
