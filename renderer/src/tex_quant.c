@@ -18,15 +18,20 @@ int tex_has_partial_alpha(const uint8_t *rgba, int n) {
 }
 
 int tex_quant_a3i5(const uint8_t *rgba, int w, int h, uint8_t *out, uint16_t pal[32]) {
+    return tex_quant_pal(rgba, w * h, 32, out, pal);
+}
+
+int tex_quant_pal(const uint8_t *rgba, int n, int ncolors, uint8_t *out, uint16_t *pal) {
     static uint16_t list[TEX_DECODE_MAX_TEXELS];
     struct { int start, count; } box[32];
-    int n = w * h, m = 0, nbox = 1;
+    int m = 0, nbox = 1, ibits = ncolors == 8 ? 3 : 5;
+    if (ncolors != 8 && ncolors != 32) return -1;
     if (n > (int)TEX_DECODE_MAX_TEXELS) return -1;
     for (int i = 0; i < n; i++)
         if (rgba[i * 4 + 3] >= 16) list[m++] = (uint16_t)i;
     box[0].start = 0, box[0].count = m;
     sRgba = rgba;
-    while (nbox < 32) {
+    while (nbox < ncolors) {
         int best = -1, best_range = 0, best_ch = 0;
         for (int b = 0; b < nbox; b++) {
             if (box[b].count < 2) continue;
@@ -50,7 +55,7 @@ int tex_quant_a3i5(const uint8_t *rgba, int w, int h, uint8_t *out, uint16_t pal
         nbox++;
     }
     memset(out, 0, (size_t)n); /* index 0, alpha 0: transparent */
-    memset(pal, 0, 32 * sizeof(uint16_t));
+    memset(pal, 0, (size_t)ncolors * sizeof(uint16_t));
     for (int b = 0; b < nbox; b++) {
         uint32_t sum[3] = {0, 0, 0};
         for (int k = 0; k < box[b].count; k++)
@@ -61,7 +66,7 @@ int tex_quant_a3i5(const uint8_t *rgba, int w, int h, uint8_t *out, uint16_t pal
         }
         for (int k = 0; k < box[b].count; k++) {
             int i = list[box[b].start + k];
-            out[i] = (uint8_t)(b | (rgba[i * 4 + 3] >> 5) << 5);
+            out[i] = (uint8_t)(b | (rgba[i * 4 + 3] >> ibits) << ibits);
         }
     }
     return 0;
