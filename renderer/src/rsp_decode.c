@@ -204,13 +204,29 @@ static void bind_tile(RspState *st, int tile, int want) {
     }
 }
 
+/* log2 of a tile's texel size in s/t units: shift 1-10 enlarges texels, 11-15 shrinks them */
+static int tile_scale(const RdpTile *t) {
+    int s = t->shifts <= 10 ? t->shifts : t->shifts - 16, u = t->shiftt <= 10 ? t->shiftt : t->shiftt - 16;
+    return s + u;
+}
+
+/* The DS has one texture per polygon: TEXEL0's tile, or tile + 1 when only TEXEL1 is read. When both are
+ * read, the one with the smaller texels: a coarse TEXEL0 blended with a fine TEXEL1 (Hyrule Field ground:
+ * shift 3 against shift 15) would otherwise show as big blocks of color. */
+static int draw_tile(const RspState *st, int mask) {
+    int t0 = st->tex_tile & 7, t1 = (t0 + 1) & 7;
+    if (!(mask & 2)) return t0;
+    if (!(mask & 1)) return t1;
+    return tile_scale(&st->rdp.tile[t1]) < tile_scale(&st->rdp.tile[t0]) ? t1 : t0;
+}
+
 static void flush_tex(RspState *st) {
     if (!st->tex_dirty) return;
     st->tex_dirty = 0;
     PROF_BEGIN();
-    /* the DS has one texture per polygon: TEXEL0's tile, or tile + 1 when only TEXEL1 is read */
     int mask = st->tex_on ? cc_texel_mask(st->combine, two_cycle(st)) : 0;
-    bind_tile(st, (mask & 1) || !mask ? st->tex_tile : (st->tex_tile + 1) & 7, mask != 0);
+    st->draw_tile = (uint8_t)draw_tile(st, mask);
+    bind_tile(st, st->draw_tile, mask != 0);
     PROF_END(st, PROF_TEX);
 }
 
@@ -229,7 +245,6 @@ static inline uint32_t rgba_word(const uint8_t c[4]) {
 }
 
 static void shade_vtx(RspState *st, const GeVtx *src, int two, GeVtx *out) {
-    const RdpTile *tile = &st->rdp.tile[st->tex_tile & 7];
     if (st->prog_stamp != st->shade_stamp) { /* the combiner only changes with its own inputs */
         uint32_t prim = rgba_word(st->prim), env = rgba_word(st->env);
         if (!st->prog_valid || st->prog_combine != st->combine || st->prog_two != two || st->prog_prim != prim ||
@@ -244,7 +259,9 @@ static void shade_vtx(RspState *st, const GeVtx *src, int two, GeVtx *out) {
             st->prog_valid = 1;
         }
         st->prog_stamp = st->shade_stamp;
+        st->draw_tile = (uint8_t)draw_tile(st, st->tex_on ? cc_texel_mask(st->combine, two) : 0);
     }
+    const RdpTile *tile = &st->rdp.tile[st->draw_tile];
     /* neighbouring vertices often share a color: one-entry memo per program */
     uint32_t in_word = (uint32_t)src->r | (uint32_t)src->g << 8 | (uint32_t)src->b << 16 | (uint32_t)src->a << 24;
     if (!st->cc_memo_valid || st->cc_memo_in != in_word || st->cc_memo_stamp != st->prog_stamp) {

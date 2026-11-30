@@ -91,6 +91,8 @@ int rdp_tex_desc(const RdpTex *t, int tile, TexDesc *out) {
     out->width = (uint16_t)w;
     out->height = (uint16_t)h;
     out->line_bytes = l->line_bytes ? l->line_bytes : d->line_bytes;
+    /* 32b texels are split over the two TMEM halves: a 32b tile line counts 2 bytes per texel */
+    if (!l->line_bytes && d->siz == G_IM_SIZ_32b) out->line_bytes *= 2;
     if (!out->line_bytes) out->line_bytes = (uint16_t)((w << siz_shift(d->siz)) >> (d->siz == G_IM_SIZ_4b));
     out->tlut = d->fmt != G_IM_FMT_CI ? 0 : d->siz == G_IM_SIZ_4b ? &t->tlut[(d->palette & 15) * 16] : t->tlut;
     out->tlut_gen = t->tlut_gen;
