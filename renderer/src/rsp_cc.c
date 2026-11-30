@@ -203,16 +203,6 @@ int cc_texel_mask(uint64_t combine, int two_cycle) {
     return mask;
 }
 
-int cc_texel_mask_color(uint64_t combine, int two_cycle) {
-    int mask = 0;
-    for (int n = 0; n <= two_cycle; n++) {
-        CcCycle k;
-        unpack(combine, n, &k);
-        mask |= tex_bits(k.a, 0) | tex_bits(k.b, 0) | tex_bits(k.c, 1) | tex_bits(k.d, 0);
-    }
-    return mask;
-}
-
 int cc_color_reads_texel(uint64_t combine, int two_cycle) {
     for (int n = 0; n <= two_cycle; n++) {
         CcCycle k;
