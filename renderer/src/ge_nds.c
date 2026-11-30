@@ -36,10 +36,13 @@ static unsigned sPolyId;
 #define POLY_FAR_CLIP (1 << 12)
 #define POLY_1DOT_SHOW (1 << 13)
 static int sPolyFog; /* POLY_FOG for the triangles that follow (set_poly_fog) */
+#define POLY_DEPTH_EQUAL (1 << 14) /* draw where the depth equals the buffer's (second texture pass) */
+static int sPolyEqual; /* POLY_DEPTH_EQUAL for the triangles that follow (set_poly_equal) */
 static u32 poly_fmt(int mode, int alpha) {
     u32 cull = mode == GE_CULL_BACK ? POLY_CULL_BACK : mode == GE_CULL_FRONT ? POLY_CULL_FRONT : POLY_CULL_NONE;
     sPolyId = (sPolyId + 1) & 63;
-    return POLY_ALPHA(alpha) | cull | POLY_ID(sPolyId) | POLY_FAR_CLIP | POLY_1DOT_SHOW | (sPolyFog ? POLY_FOG : 0);
+    return POLY_ALPHA(alpha) | cull | POLY_ID(sPolyId) | POLY_FAR_CLIP | POLY_1DOT_SHOW | (sPolyFog ? POLY_FOG : 0) |
+           (sPolyEqual ? POLY_DEPTH_EQUAL : 0);
 }
 
 /* Fog registers are read while the rendering engine draws, which starts shortly after the VBlank that swaps
@@ -56,6 +59,11 @@ static void set_fog(void *ctx, const GeFog *f) {
 static void set_poly_fog(void *ctx, int on) {
     (void)ctx;
     sPolyFog = on;
+}
+
+static void set_poly_equal(void *ctx, int on) {
+    (void)ctx;
+    sPolyEqual = on;
 }
 
 static void fog_latch(void) {
@@ -142,8 +150,10 @@ int ge_nds_queue_dropped(void) {
     return sQueueDropped;
 }
 
+static int sLayerPieces; /* layered triangle pieces this frame (triangle_layered) */
 static void begin_frame(void *ctx) {
     (void)ctx;
+    sLayerPieces = 0;
     glPolyFmt(poly_fmt(sCull, sAlpha));
     glBegin(GL_TRIANGLES);
 }
@@ -313,12 +323,130 @@ static int depth_rewrite(int32_t c[3][4]) {
     return 1;
 }
 
+/* No-z layers (FLAT, FAR): the N64 paints these in order; the DS orders by depth only. A triangle sent with one
+ * W for all its vertices (a layer) is ordered exactly but its texture turns affine, so a triangle whose W
+ * varies (sky boxes: big faces, some reaching behind the camera) is first clipped to the view (W > 0 and the
+ * screen) and then halved until W varies by less than LAYER_RATIO within each piece; each piece goes out on
+ * the layer. Attributes are interpolated in clip space, which is linear (perspective-correct). */
+typedef struct {
+    int32_t c[4];
+    int32_t s, t, r, g, b;
+} LVtx;
+
+#define LAYER_W_MIN 64     /* near clip, 20.12 */
+#define LAYER_RATIO_N 9    /* pieces keep hi * 8 <= lo * 9: W within 12.5% */
+#define LAYER_DEPTH_MAX 6  /* halvings per triangle (at most 64 pieces) */
+#define LAYER_PIECES_MAX 768 /* per frame, beyond it pieces are sent unsplit */
+unsigned ge_nds_layer_stats[3]; /* debug: pieces sent, triangles split, clipped away */
+
+static void lerp_v(const LVtx *a, const LVtx *b, int32_t da, int32_t db, LVtx *o) {
+    int64_t den = (int64_t)da - db; /* da >= 0 > db, or the reverse */
+    for (int i = 0; i < 4; i++) o->c[i] = a->c[i] + (int32_t)div64((int64_t)(b->c[i] - a->c[i]) * da, den);
+    o->s = a->s + (int32_t)div64((int64_t)(b->s - a->s) * da, den);
+    o->t = a->t + (int32_t)div64((int64_t)(b->t - a->t) * da, den);
+    o->r = a->r + (int32_t)div64((int64_t)(b->r - a->r) * da, den);
+    o->g = a->g + (int32_t)div64((int64_t)(b->g - a->g) * da, den);
+    o->b = a->b + (int32_t)div64((int64_t)(b->b - a->b) * da, den);
+}
+
+static int32_t plane_dist(const LVtx *v, int p) {
+    switch (p) {
+        case 0: return v->c[3] - LAYER_W_MIN;
+        case 1: return v->c[3] - v->c[0];
+        case 2: return v->c[3] + v->c[0];
+        case 3: return v->c[3] - v->c[1];
+        default: return v->c[3] + v->c[1];
+    }
+}
+
+/* Sutherland-Hodgman against W >= LAYER_W_MIN and |X|, |Y| <= W; returns the vertex count */
+static int clip_poly(LVtx *v, int n, LVtx *tmp) {
+    for (int p = 0; p < 5 && n >= 3; p++) {
+        int m = 0;
+        for (int i = 0; i < n; i++) {
+            const LVtx *a = &v[i], *b = &v[(i + 1) % n];
+            int32_t da = plane_dist(a, p), db = plane_dist(b, p);
+            if (da >= 0) tmp[m++] = *a;
+            if ((da >= 0) != (db >= 0)) lerp_v(a, b, da, db, &tmp[m++]);
+        }
+        for (int i = 0; i < m; i++) v[i] = tmp[i];
+        n = m;
+    }
+    return n;
+}
+
+static void emit_layer(const LVtx *v) {
+    int32_t d = sDepth;
+    glColor3b((uint8_t)v->r, (uint8_t)v->g, (uint8_t)v->b);
+    glTexCoord2t16((int16_t)v->s, (int16_t)v->t);
+    vertex_clip(mul_div(v->c[0], d, v->c[3]), mul_div(v->c[1], d, v->c[3]), 0, d);
+}
+
+static void layer_tri(const LVtx *a, const LVtx *b, const LVtx *c, int depth) {
+    int32_t wa = a->c[3], wb = b->c[3], wc = c->c[3];
+    int32_t lo = wa < wb ? wa : wb, hi = wa < wb ? wb : wa;
+    if (wc < lo) lo = wc;
+    if (wc > hi) hi = wc;
+    if ((int64_t)hi * 8 > (int64_t)lo * LAYER_RATIO_N && depth < LAYER_DEPTH_MAX && sLayerPieces < LAYER_PIECES_MAX) {
+        /* halve the edge whose ends differ most in W; winding kept */
+        int32_t eab = wa > wb ? wa - wb : wb - wa, ebc = wb > wc ? wb - wc : wc - wb, eca = wc > wa ? wc - wa : wa - wc;
+        LVtx m;
+        if (eab >= ebc && eab >= eca) {
+            lerp_v(a, b, 1, -1, &m);
+            layer_tri(a, &m, c, depth + 1), layer_tri(&m, b, c, depth + 1);
+        } else if (ebc >= eca) {
+            lerp_v(b, c, 1, -1, &m);
+            layer_tri(a, b, &m, depth + 1), layer_tri(a, &m, c, depth + 1);
+        } else {
+            lerp_v(c, a, 1, -1, &m);
+            layer_tri(a, b, &m, depth + 1), layer_tri(&m, b, c, depth + 1);
+        }
+        return;
+    }
+    sLayerPieces++;
+    ge_nds_layer_stats[0]++;
+    emit_layer(a), emit_layer(b), emit_layer(c);
+}
+
+static void triangle_layered(const GeVtx *const v[3]) {
+    LVtx p[16], tmp[16];
+    for (int i = 0; i < 3; i++) {
+        pos_test(v[i], p[i].c);
+        p[i].s = v[i]->s, p[i].t = v[i]->t, p[i].r = v[i]->r, p[i].g = v[i]->g, p[i].b = v[i]->b;
+    }
+    int n = 3;
+    int inside = 1;
+    for (int i = 0; i < 3 && inside; i++)
+        for (int q = 0; q < 5; q++)
+            if (plane_dist(&p[i], q) < 0) inside = 0;
+    if (!inside) n = clip_poly(p, 3, tmp);
+    if (n < 3) {
+        ge_nds_layer_stats[2]++;
+        return;
+    }
+    MATRIX_CONTROL = GL_MODELVIEW;
+    MATRIX_PUSH = 0;
+    MATRIX_IDENTITY = 0;
+    MATRIX_CONTROL = GL_PROJECTION;
+    MATRIX_PUSH = 0;
+    if (n > 3 || !inside) ge_nds_layer_stats[1]++;
+    for (int i = 1; i + 1 < n; i++) layer_tri(&p[0], &p[i], &p[i + 1], 0);
+    MATRIX_POP = 1;
+    MATRIX_CONTROL = GL_MODELVIEW;
+    MATRIX_POP = 1;
+}
+
 static void triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c) {
     (void)ctx;
     if (sDepthMode == GE_DEPTH_GAME) {
         vertex(a);
         vertex(b);
         vertex(c);
+        return;
+    }
+    if (sDepthMode != GE_DEPTH_DECAL) {
+        const GeVtx *v[3] = {a, b, c};
+        triangle_layered(v);
         return;
     }
     const GeVtx *v[3] = {a, b, c};
@@ -456,6 +584,7 @@ static const GeBackend sBackend = {
     .set_clear = set_clear,
     .set_fog = set_fog,
     .set_poly_fog = set_poly_fog,
+    .set_poly_equal = set_poly_equal,
     .set_depth = set_depth,
 };
 

@@ -77,6 +77,9 @@ typedef struct {
     uint8_t prim[4], env[4], fill[4], prim_lod;
     uint64_t combine;            /* G_SETCOMBINE: (w0 & 0xFFFFFF) << 32 | w1 */
     int tex_dirty;
+    uint8_t tex_baked;           /* the bound texture is a tri_bake result (depends on prim/env) */
+    uint8_t tp_on, tp_alpha;     /* two texels mixed by a factor: 1 two passes (pass 2 alpha), 2 / 3 one texel */
+    const GeTex *tp_tex0, *tp_tex1;
     uint32_t shade_stamp;        /* bumped by any state change that affects shaded vertices */
     CcProg prog;                 /* combiner compiled for the current state */
     uint32_t prog_stamp;

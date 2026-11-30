@@ -66,6 +66,9 @@ typedef struct GeBackend {
     void (*set_fog)(void *ctx, const GeFog *f);
     void (*set_poly_fog)(void *ctx, int on);
     void (*set_depth)(void *ctx, int mode, int32_t d); /* optional: GE_DEPTH_*, d = clip W in 20.12 */
+    /* optional: the next set_poly latches "depth equal" (draw only over the same depth: a second texture
+     * pass over the first) */
+    void (*set_poly_equal)(void *ctx, int on);
 } GeBackend;
 
 #endif
