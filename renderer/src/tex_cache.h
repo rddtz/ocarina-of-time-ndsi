@@ -58,6 +58,9 @@ typedef struct TexCache {
 void tex_cache_init(TexCache *c, const GeBackend *be);
 /* frame++ and staging reset; call after the backend copied this frame's uploads */
 void tex_cache_begin_frame(TexCache *c);
+/* Texture VRAM in use: [0, bytes). Textures above it are dropped (the top can then be borrowed, e.g. as a
+ * display capture target). */
+void tex_cache_set_limit(TexCache *c, uint32_t bytes);
 /* NULL: unsupported, too big, staging or VRAM full (stats.fails) */
 const GeTex *tex_cache_get(TexCache *c, const TexDesc *d);
 

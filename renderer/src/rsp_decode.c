@@ -389,6 +389,27 @@ static void rect_dropped(const RspState *st, const char *why, uint32_t a) {
     }
 }
 
+/* A rect textured from the captured frame (the pause background): N64 texel (s, t) of the 320x240 image is
+ * DS texel (s, t) * 4 / 5 of the 256x192 capture. */
+static void draw_cap_rect(RspState *st, GeRect *r, int flip, uint32_t h1, uint32_t h2, uint32_t w, uint32_t h,
+                          uint32_t cyc) {
+    st->cap_rects++;
+    if (!st->cap_tex) return;
+    int32_t s0 = (int16_t)(h1 >> 16), t0 = (int16_t)h1;
+    int32_t dsdx = (int16_t)(h2 >> 16), dtdy = (int16_t)h2;
+    if (cyc == G_CYC_COPY) dsdx >>= 2;
+    int32_t ds_x = (dsdx * (int32_t)(flip ? h : w)) >> 7, dt_y = (dtdy * (int32_t)(flip ? w : h)) >> 7;
+    int32_t s[4] = {s0, s0, s0, s0}, t[4] = {t0, t0, t0, t0};
+    if (!flip) s[1] += ds_x, s[3] += ds_x, t[2] += dt_y, t[3] += dt_y;
+    else s[2] += ds_x, s[3] += ds_x, t[1] += dt_y, t[3] += dt_y;
+    for (int i = 0; i < 4; i++) r->s[i] = (int16_t)(s[i] * 2 / 5), r->t[i] = (int16_t)(t[i] * 2 / 5); /* s10.5 -> 12.4 */
+    if (!st->tex_bound_valid || st->tex_bound != st->cap_tex) st->be->bind_texture(st->be->ctx, st->cap_tex);
+    st->tex_bound = st->cap_tex, st->tex_bound_valid = 1;
+    st->tex_dirty = 1;
+    r->z = next_layer(st);
+    st->be->rect(st->be->ctx, r);
+}
+
 static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip, uint32_t h1, uint32_t h2) {
     if (!st->tcache || !st->be->rect) return;
     uint32_t lrx = (w0 >> 12) & 0xFFF, lry = w0 & 0xFFF, ulx = (w1 >> 12) & 0xFFF, uly = w1 & 0xFFF;
@@ -432,6 +453,14 @@ static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip
         }
     }
     r.r = c[0], r.g = c[1], r.b = c[2], r.a = c[3];
+
+    if (textured && st->cap_addr) {
+        const uint8_t *a = st->rdp.loaded[st->rdp.tile[tile & 7].tmem != 0].addr;
+        if (a >= st->cap_addr && a < st->cap_addr + st->cap_bytes) {
+            draw_cap_rect(st, &r, flip, h1, h2, lrx - ulx, lry - uly, cyc);
+            return;
+        }
+    }
 
     const GeTex *baked = 0;
     if (textured && cyc != G_CYC_COPY) {

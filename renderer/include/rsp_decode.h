@@ -95,6 +95,11 @@ typedef struct {
     int fog_sent;                /* the frame's fog went to the backend (first fogged triangle) */
     uint8_t in_room;             /* inside the room geometry (z_room.c G_NOOP tags 0x3D5E5200 / 01) */
     uint8_t bg_now, bg_prev;     /* a pre-rendered background was drawn this frame / the last one */
+    /* framebuffer capture (PreRender fbufSave): rects textured from [cap_addr, + cap_bytes) sample cap_tex,
+     * the captured 256x192 frame, instead; cap_tex NULL drops them. cap_rects counts them. */
+    const uint8_t *cap_addr;
+    uint32_t cap_bytes, cap_rects;
+    const GeTex *cap_tex;
     RspCounters cnt;
 } RspState;
 

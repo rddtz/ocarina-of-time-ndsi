@@ -164,7 +164,11 @@ s8 gPortCamX = 0, gPortCamY = 0;
 
 /* ---- features not ported yet ---- */
 u16 PortZBuf_Read(s32 x, s32 y) { (void)x; (void)y; return 0xFFFC; } /* far plane */
-void Port3ds_CaptureFrame5551(void *dst) { (void)dst; }
+/* PreRender framebuffer save (pause background): a DS display capture (renderer/src/gfx_nds.c) */
+void Port3ds_CaptureFrame5551(void *dst) {
+    extern void gfx_capture_request(const void *dst, unsigned bytes);
+    gfx_capture_request(dst, 320 * 240 * 2);
+}
 void PortOverlayStatics_Reset(uintptr_t vromStart) { (void)vromStart; } /* overlay .data reset: later */
 void gfx_texture_cache_invalidate_range(const void *start, u32 size) { (void)start; (void)size; }
 

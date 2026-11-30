@@ -83,12 +83,14 @@ static void load4x4(const int32_t m[16]) {
 
 int ge_nds_vram_banks = 2; /* 2: A+B (256K), 4: A-D (512K; the sub screen must not use C) */
 
+static int sCapture; /* bank D held by a display capture (below) */
+
 static void map_texture_banks(void) {
     vramSetBankA(VRAM_A_TEXTURE_SLOT0);
     vramSetBankB(VRAM_B_TEXTURE_SLOT1);
     if (ge_nds_vram_banks == 4) {
         vramSetBankC(VRAM_C_TEXTURE_SLOT2);
-        vramSetBankD(VRAM_D_TEXTURE_SLOT3);
+        if (sCapture != 2) vramSetBankD(VRAM_D_TEXTURE_SLOT3);
     }
 }
 
@@ -160,6 +162,21 @@ unsigned ge_nds_sync_line_take(void) {
     return l;
 }
 
+/* sCapture 1: capture the frame flushed next; 2: bank D is the capture target (LCD) */
+
+void ge_nds_capture_arm(void) {
+    if (ge_nds_vram_banks == 4) sCapture = 1;
+}
+
+const uint16_t *ge_nds_capture_pixels(void) {
+    return sCapture == 2 && !(REG_DISPCAPCNT & DCAP_ENABLE) ? VRAM_D : 0;
+}
+
+void ge_nds_capture_release(void) {
+    if (sCapture == 2) vramSetBankD(VRAM_D_TEXTURE_SLOT3);
+    sCapture = 0;
+}
+
 static void end_frame(void *ctx) {
     (void)ctx;
     glEnd();
@@ -178,6 +195,13 @@ static void end_frame(void *ctx) {
     swiWaitForVBlank();
     fog_apply();
     ge_nds_tex_sync();
+    if (sCapture == 1) {
+        /* the frame just swapped in is rendered and shown from line 0: capture its 3D output */
+        vramSetBankD(VRAM_D_LCD);
+        REG_DISPCAPCNT = DCAP_ENABLE | DCAP_MODE(DCAP_MODE_A) | DCAP_SRC_A(DCAP_SRC_A_3DONLY) | DCAP_SIZE(3) |
+                         DCAP_OFFSET(0) | DCAP_BANK(3);
+        sCapture = 2;
+    }
     {
         /* the 3D engine starts rendering the swapped list in VBlank (line 215 on hardware): texture VRAM must
          * be mapped back by then */
