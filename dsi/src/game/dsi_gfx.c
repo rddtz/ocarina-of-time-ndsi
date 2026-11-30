@@ -136,6 +136,10 @@ void PortGfx_RunTask(OSTask *task) {
             PortDbgX("  first unk op", d[3]);
             PortDbgX("  vram: no entry", d[4]);
             PortDbgX("  vram: no pal", d[5]);
+            {
+                extern u32 tex_cache_ws_peak;
+                PortDbgX("  tex working set peak", tex_cache_ws_peak);
+            }
         }
         PortDbgX(" tex miss", misses);
         {
