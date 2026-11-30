@@ -9,5 +9,7 @@ int tex_has_partial_alpha(const uint8_t *rgba, int n);
 int tex_quant_a3i5(const uint8_t *rgba, int w, int h, uint8_t *out, uint16_t pal[32]);
 /* n RGBA8888 texels -> ncolors 32: A3I5 bytes, 8: A5I3 bytes (index bits 0-2, alpha bits 3-7); BGR555 palette */
 int tex_quant_pal(const uint8_t *rgba, int n, int ncolors, uint8_t *out, uint16_t *pal);
+/* n BGR555 pixels -> one palette index per pixel and a 256-entry BGR555 palette */
+void tex_quant_bgr555_pal256(const uint16_t *src, int n, uint8_t *out, uint16_t pal[256]);
 
 #endif
