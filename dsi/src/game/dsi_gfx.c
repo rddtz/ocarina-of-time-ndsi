@@ -49,6 +49,15 @@ void PortGfx_RunTask(OSTask *task) {
         dsi_pace(update_rate());
         sLastEnd = osGetTime();
     }
+    {
+        /* the PadMgr thread never runs (synchronous model): feed it here, as 3ds_main.c does */
+        extern void Port3ds_PumpInput(void);
+        extern void Audio_PortEnsureNullChannels(void);
+        extern void PortSram_Tick(void);
+        Port3ds_PumpInput();
+        Audio_PortEnsureNullChannels();
+        PortSram_Tick();
+    }
     if ((++sFrames % 60) == 1 && !(DSI_RECT_DUMP && sFrames >= DSI_RECT_DUMP)) {
         unsigned hits, misses, fails;
         gfx_tex_stats(&hits, &misses, &fails);
