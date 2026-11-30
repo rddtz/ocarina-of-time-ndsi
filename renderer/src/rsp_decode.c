@@ -12,6 +12,7 @@
 #include "tex_pack.h"
 #include "rsp_fog.h"
 #include "rect_bake.h"
+#include "bg_rect.h"
 
 #define OPCODE(w0) ((uint8_t)((w0) >> 24))
 
@@ -331,6 +332,9 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         return;
     }
     if ((st->geometry_mode & G_CULL_BOTH) == G_CULL_BOTH) return;
+    /* a pre-rendered room: the N64 paints the background over the room's opaque geometry (kept for its
+     * depth only); the DS orders by depth alone, so that geometry is left out */
+    if (st->in_room && st->bg_prev && !(st->other_l & FORCE_BL)) return;
     if (!st->tcache) {
         flush_model(st);
         flush_poly(st, 31, 0);
@@ -672,6 +676,7 @@ static int ignored(uint8_t op) {
 
 int rsp_run(RspState *st, const Gfx *dl) {
     st->zseen_prev = st->zseen; /* one run per frame */
+    st->bg_prev = st->bg_now, st->bg_now = 0, st->in_room = 0;
     st->zseen = 0, st->sky_layer = 0, st->ovl_layer = 0;
     st->fog_sent = 0;
     PROF_BEGIN();
@@ -749,6 +754,18 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
                 draw_rect(st, w0, w1, (int)((w1 >> 24) & 7), op == G_TEXRECTFLIP, h1, h2);
                 break;
             }
+            case 0x09: /* S2DEX G_BG_1CYC, G_BG_COPY: these numbers are unused in F3DEX2 */
+            case 0x0A: {
+                /* behind the world (W <= 800), in front of the sky layers */
+                if (bg_rect_draw(st, resolve(st, w1), DEPTH_FAR_TOP - DEPTH_FAR_LAYERS * DEPTH_FAR_STEP)) st->bg_now = 1;
+                break;
+            }
+            case 0x0B:         /* S2DEX G_OBJ_RENDERMODE */
+            case G_LOAD_UCODE: /* the S2DEX switch around backgrounds */
+                break;
+            case G_NOOP:
+                if ((w1 & 0xFFFFFFFEu) == 0x3D5E5200u) st->in_room = !(w1 & 1);
+                break;
             case G_ENDDL:
                 if (depth == 0) return RSP_OK;
                 pc = stack[--depth];
