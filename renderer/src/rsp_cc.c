@@ -102,24 +102,60 @@ void cc_compile(uint64_t combine, int two_cycle, const CcInputs *in, CcProg *p) 
                 p->idx[n][ch][r] = (uint8_t)(sl.kind == CC_SHADE ? sl.val : sl.kind == CC_COMB ? 4 + sl.val : 8 + cell);
             }
     }
+    for (int i = 0; i < 4; i++) p->reg[4 + i] = 0; /* COMBINED in one-cycle mode */
+    for (int i = 0; i < 32; i++) p->reg[8 + i] = p->k[i];
+    for (int n = 0; n <= p->two_cycle; n++)
+        for (int ch = 0; ch < 4; ch++) {
+            const uint8_t *kd = p->kind[n][ch], *v = p->val[n][ch], *ix = p->idx[n][ch];
+            for (int r = 0; r < 4; r++) p->ri[n][ch][r] = ix[r];
+            p->out_k[n][ch] = 0;
+            if (kd[0] == CC_CONST && kd[1] == CC_CONST && kd[2] == CC_CONST && kd[3] == CC_CONST) {
+                p->op[n][ch] = CC_OP_CONST;
+                p->out_k[n][ch] = lerp(v[0], v[1], v[2], v[3]);
+            } else if (kd[1] == CC_CONST && !v[1] && kd[3] == CC_CONST && !v[3]) {
+                /* (a - 0) * c + 0: exact as lerp, no clamp needed */
+                p->op[n][ch] = kd[2] == CC_CONST && v[2] == 255 ? CC_OP_COPY : CC_OP_MUL;
+            } else {
+                p->op[n][ch] = CC_OP_LERP;
+            }
+        }
 }
 
-/* slot register: 0-3 shade, 4-7 the first cycle's result, 8 + cell a constant of the program */
-#define SRC(i) ((i) < 4 ? shade[i] : (i) < 8 ? first[(i) - 4] : p->k[(i) - 8])
-void cc_run(const CcProg *p, const uint8_t shade[4], uint8_t out_rgba[4]) {
-    uint8_t first[4];
-    uint8_t *dst = p->two_cycle ? first : out_rgba;
+static inline uint32_t run_cycle(const CcProg *p, int n) {
+    const uint8_t *r = p->reg;
+    uint32_t out = 0;
     for (int ch = 0; ch < 4; ch++) {
-        const uint8_t *i = p->idx[0][ch];
-        dst[ch] = lerp(SRC(i[0]), SRC(i[1]), SRC(i[2]), SRC(i[3]));
+        const uint8_t *i = p->ri[n][ch];
+        uint32_t v;
+        switch (p->op[n][ch]) {
+            case CC_OP_CONST: v = p->out_k[n][ch]; break;
+            case CC_OP_COPY: v = r[i[0]]; break;
+            case CC_OP_MUL: {
+                unsigned u = (unsigned)r[i[0]] * r[i[2]] + 127u;
+                v = (u + (u >> 8) + 1u) >> 8;
+                break;
+            }
+            default: v = lerp(r[i[0]], r[i[1]], r[i[2]], r[i[3]]); break;
+        }
+        out |= v << (ch * 8);
     }
-    if (!p->two_cycle) return;
-    for (int ch = 0; ch < 4; ch++) {
-        const uint8_t *i = p->idx[1][ch];
-        out_rgba[ch] = lerp(SRC(i[0]), SRC(i[1]), SRC(i[2]), SRC(i[3]));
-    }
+    return out;
 }
-#undef SRC
+
+uint32_t cc_run_word(CcProg *p, uint32_t shade) {
+    uint32_t *w = (uint32_t *)(void *)p->reg;
+    w[0] = shade;
+    uint32_t out = run_cycle(p, 0);
+    if (!p->two_cycle) return out;
+    w[1] = out;
+    return run_cycle(p, 1);
+}
+
+void cc_run(CcProg *p, const uint8_t shade[4], uint8_t out_rgba[4]) {
+    uint32_t o = cc_run_word(p, (uint32_t)shade[0] | (uint32_t)shade[1] << 8 | (uint32_t)shade[2] << 16 |
+                                    (uint32_t)shade[3] << 24);
+    for (int ch = 0; ch < 4; ch++) out_rgba[ch] = (uint8_t)(o >> (ch * 8));
+}
 
 void cc_eval(uint64_t combine, int two_cycle, const CcInputs *in, uint8_t out_rgba[4]) {
     CcProg p;

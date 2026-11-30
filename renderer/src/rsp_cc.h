@@ -15,10 +15,18 @@ typedef struct {
     uint8_t idx[2][4][4];  /* cc_run register per slot: 0-3 shade, 4-7 first cycle, 8 + cell constant */
     uint8_t k[32];         /* constants by cell (cycle * 16 + channel * 4 + slot) */
     uint8_t two_cycle;
+    /* cc_run form: reg[0-3] shade, reg[4-7] first cycle, reg[8 + cell] = k[cell]; per channel an op
+     * (CC_OP_*) and its slots as reg indices; a constant channel keeps its value in out_k */
+    uint8_t reg[40] __attribute__((aligned(4)));
+    uint8_t op[2][4], ri[2][4][4], out_k[2][4];
 } CcProg;
+enum { CC_OP_CONST = 0, CC_OP_COPY, CC_OP_MUL, CC_OP_LERP };
 
 void cc_compile(uint64_t combine, int two_cycle, const CcInputs *in, CcProg *p); /* in->shade unused */
-void cc_run(const CcProg *p, const uint8_t shade[4], uint8_t out_rgba[4]);
+/* uses p->reg as scratch: one program per caller */
+void cc_run(CcProg *p, const uint8_t shade[4], uint8_t out_rgba[4]);
+/* shade and result packed r | g << 8 | b << 16 | a << 24 */
+uint32_t cc_run_word(CcProg *p, uint32_t shade);
 
 /* Evaluates (a-b)*c+d per channel with TEXEL0 = TEXEL1 = 255: the DS can only
  * modulate texture by vertex color, so the result is the color to modulate with.

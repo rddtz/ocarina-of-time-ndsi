@@ -225,36 +225,38 @@ static int16_t tex_coord(int16_t tc, uint16_t scale, uint8_t shift, uint16_t ul)
     return (int16_t)(s < -32768 ? -32768 : s > 32767 ? 32767 : s);
 }
 
+static inline uint32_t rgba_word(const uint8_t c[4]) {
+    return (uint32_t)c[0] | (uint32_t)c[1] << 8 | (uint32_t)c[2] << 16 | (uint32_t)c[3] << 24;
+}
+
 static void shade_vtx(RspState *st, const GeVtx *src, int two, GeVtx *out) {
     const RdpTile *tile = &st->rdp.tile[st->tex_tile & 7];
-    uint8_t shade[4] = {src->r, src->g, src->b, src->a}, c[4];
     if (st->prog_stamp != st->shade_stamp) { /* the combiner only changes with its own inputs */
-        if (!st->prog_valid || st->prog_combine != st->combine || st->prog_two != two ||
-            memcmp(st->prog_prim, st->prim, 4) || memcmp(st->prog_env, st->env, 4) || st->prog_lod != st->prim_lod) {
+        uint32_t prim = rgba_word(st->prim), env = rgba_word(st->env);
+        if (!st->prog_valid || st->prog_combine != st->combine || st->prog_two != two || st->prog_prim != prim ||
+            st->prog_env != env || st->prog_lod != st->prim_lod) {
             CcInputs in;
             for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i];
             in.prim_lod = st->prim_lod;
             cc_compile(st->combine, two, &in, &st->prog);
             st->cnt.prog_compiles++;
             st->prog_combine = st->combine, st->prog_two = (uint8_t)two, st->prog_lod = st->prim_lod;
-            memcpy(st->prog_prim, st->prim, 4);
-            memcpy(st->prog_env, st->env, 4);
+            st->prog_prim = prim, st->prog_env = env;
             st->prog_valid = 1;
         }
         st->prog_stamp = st->shade_stamp;
     }
-    *out = *src;
     /* neighbouring vertices often share a color: one-entry memo per program */
     uint32_t in_word = (uint32_t)src->r | (uint32_t)src->g << 8 | (uint32_t)src->b << 16 | (uint32_t)src->a << 24;
     if (!st->cc_memo_valid || st->cc_memo_in != in_word || st->cc_memo_stamp != st->prog_stamp) {
-        cc_run(&st->prog, shade, c);
+        st->cc_memo_out = cc_run_word(&st->prog, in_word);
         st->cc_memo_in = in_word;
-        st->cc_memo_out = (uint32_t)c[0] | (uint32_t)c[1] << 8 | (uint32_t)c[2] << 16 | (uint32_t)c[3] << 24;
         st->cc_memo_stamp = st->prog_stamp;
         st->cc_memo_valid = 1;
     }
-    out->r = (uint8_t)st->cc_memo_out, out->g = (uint8_t)(st->cc_memo_out >> 8);
-    out->b = (uint8_t)(st->cc_memo_out >> 16), out->a = (uint8_t)(st->cc_memo_out >> 24);
+    uint32_t c = st->cc_memo_out;
+    out->x = src->x, out->y = src->y, out->z = src->z;
+    out->r = (uint8_t)c, out->g = (uint8_t)(c >> 8), out->b = (uint8_t)(c >> 16), out->a = (uint8_t)(c >> 24);
     out->s = tex_coord(src->s, st->tex_sc, tile->shifts, tile->uls);
     out->t = tex_coord(src->t, st->tex_tc, tile->shiftt, tile->ult);
 }
