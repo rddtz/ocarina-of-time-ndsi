@@ -12,6 +12,7 @@
 #include "tex_cache.h"
 #include "tex_pack.h"
 #include "rsp_fog.h"
+#include "rect_bake.h"
 
 #define OPCODE(w0) ((uint8_t)((w0) >> 24))
 
@@ -429,6 +430,24 @@ static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip
     }
     r.r = c[0], r.g = c[1], r.b = c[2], r.a = c[3];
 
+    const GeTex *baked = 0;
+    if (textured && cyc != G_CYC_COPY) {
+        /* both texels read: combined on the CPU into one texture that already holds color and alpha */
+        PROF_BEGIN();
+        int pw = (int)(lrx >> 2) - (int)(ulx >> 2), ph = (int)(lry >> 2) - (int)(uly >> 2);
+        int tw = 0, th = 0;
+        baked = rect_bake(st, tile, flip, (int16_t)(h1 >> 16), (int16_t)h1, (int16_t)(h2 >> 16), (int16_t)h2, pw, ph,
+                          &tw, &th);
+        PROF_END(st, PROF_TEX);
+        if (baked) {
+            r.r = r.g = r.b = r.a = 255;
+            for (int i = 0; i < 4; i++) r.s[i] = (int16_t)((i & 1) ? tw * 16 : 0), r.t[i] = (int16_t)((i & 2) ? th * 16 : 0);
+            if (!st->tex_bound_valid || st->tex_bound != baked) st->be->bind_texture(st->be->ctx, baked);
+            st->tex_bound = baked, st->tex_bound_valid = 1;
+            textured = 0;
+        }
+    }
+
     if (textured) {
         const RdpTile *td = &st->rdp.tile[tile & 7];
         int32_t s0 = (int16_t)(h1 >> 16), t0 = (int16_t)h1;
@@ -442,7 +461,7 @@ static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip
         else s[2] += ds_x, s[3] += ds_x, t[1] += dt_y, t[3] += dt_y;
         for (int i = 0; i < 4; i++) r.s[i] = rect_coord(s[i], td->uls), r.t[i] = rect_coord(t[i], td->ult);
     }
-    bind_tile(st, tile, textured);
+    if (!baked) bind_tile(st, tile, textured);
     st->tex_dirty = 1; /* triangles bind their own tile again */
     r.z = (int16_t)next_layer(st);
     st->be->rect(st->be->ctx, &r);
