@@ -1,6 +1,7 @@
 /* Game graphics task -> the DS renderer (renderer/src/gfx_nds.c). Replaces the
  * weak PortGfx_RunTask of game/port/src/sched_shim.c. */
 #include "ultra64.h"
+#include "save.h"
 #include "gfx_nds.h"
 
 extern void PortDbgX(const char *label, unsigned val);
@@ -72,6 +73,12 @@ void PortGfx_RunTask(OSTask *task) {
         PortDbgX(" tris", gfx_tri_count());
         PortDbgX(" errors", gfx_error_count());
         PortDbgX(" tex miss", misses);
+        {
+            extern int gCurrentRegion;
+            extern SaveContext gSaveContext;
+            PortDbgX(" region", (unsigned)gCurrentRegion);
+            PortDbgX(" language", (unsigned)gSaveContext.language);
+        }
         PortDbgX(" tex fail", fails);
         {
             unsigned fd, fp, fv;

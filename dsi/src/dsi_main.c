@@ -69,6 +69,11 @@ int main(void) {
         ge_nds_vram_banks = 4;
     }
     Locale_Init();
+    {
+        extern int gCurrentRegion;
+        extern void PortDbgX(const char *label, unsigned val);
+        PortDbgX("region (1=JP 2=US 3=EU)", (unsigned)gCurrentRegion);
+    }
     gViConfigModeType = 0;
     say("Main()");
     Main(0);

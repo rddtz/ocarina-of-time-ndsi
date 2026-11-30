@@ -211,6 +211,9 @@ def main():
 
     shutil.copyfile(base_rom, IMAGE + ".tmp")
     with open(IMAGE + ".tmp", "r+b") as img:
+        # cartridge header (country code at 0x3E) from the user's own ROM: the N64 build defaults to region J
+        with open(os.path.join(GAME, "baseroms", VERSION, "baserom.z64"), "rb") as orig:
+            img.write(orig.read(0x40))
         for name in plan:
             data = open(os.path.join(SEG_DIR, name + ".bin"), "rb").read()
             img.seek(syms[f"_{name}SegmentRomStart"])
