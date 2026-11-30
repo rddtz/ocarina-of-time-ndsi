@@ -17,7 +17,12 @@ void tex_cache_init(TexCache *c, const GeBackend *be) {
     memset(c->slot, 0xFF, sizeof(c->slot));
 }
 
+uint32_t tex_cache_ws_peak; /* debug: largest texture VRAM working set of one frame (bytes) */
 void tex_cache_begin_frame(TexCache *c) {
+    uint32_t ws = 0;
+    for (int i = 0; i < TEX_CACHE_ENTRIES; i++)
+        if (c->e[i].used && c->e[i].last_frame == c->frame) ws += c->e[i].bytes;
+    if (ws > tex_cache_ws_peak) tex_cache_ws_peak = ws;
     c->frame++;
     c->stage_used = 0;
 }

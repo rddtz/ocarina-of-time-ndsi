@@ -211,3 +211,4 @@ void dsi_pace(int rate) {
 unsigned dsi_vblank_count(void) {
     return sVBlanks;
 }
+unsigned gDsiFramesDropped;
