@@ -29,10 +29,15 @@ static int sPalQueued;
  * avoids double blending). The N64 blends layer over layer (text over a translucent window), so each state
  * change takes the next ID. */
 static unsigned sPolyId;
+/* POLYGON_ATTR bits libnds does not name. The N64 clips at the far plane and draws polygons of any size; the
+ * DS by default hides a whole polygon that crosses the far plane (bit 12 = 0) and 1-dot polygons behind
+ * DISP_1DOT_DEPTH (bit 13 = 0). */
+#define POLY_FAR_CLIP (1 << 12)
+#define POLY_1DOT_SHOW (1 << 13)
 static u32 poly_fmt(int mode, int alpha) {
     u32 cull = mode == GE_CULL_BACK ? POLY_CULL_BACK : mode == GE_CULL_FRONT ? POLY_CULL_FRONT : POLY_CULL_NONE;
     sPolyId = (sPolyId + 1) & 63;
-    return POLY_ALPHA(alpha) | cull | POLY_ID(sPolyId);
+    return POLY_ALPHA(alpha) | cull | POLY_ID(sPolyId) | POLY_FAR_CLIP | POLY_1DOT_SHOW;
 }
 
 static void load4x4(const int32_t m[16]) {
