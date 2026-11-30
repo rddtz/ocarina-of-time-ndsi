@@ -113,6 +113,14 @@ void PortGfx_RunTask(OSTask *task) {
         }
         sLastVbl = vbl;
         PortDbgX(" tris", gfx_tri_count());
+        {
+            extern void ge_nds_ram_take(unsigned out[3]);
+            unsigned g[3];
+            ge_nds_ram_take(g);
+            PortDbgX(" poly ram peak", g[0]);
+            PortDbgX(" vtx ram peak", g[1]);
+            PortDbgX(" ram overflows", g[2]);
+        }
         PortDbgX(" errors", gfx_error_count());
         PortDbgX(" tex miss", misses);
         {
