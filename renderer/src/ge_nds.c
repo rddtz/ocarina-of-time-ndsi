@@ -335,11 +335,28 @@ typedef struct {
 
 #define LAYER_W_MIN 64     /* near clip, 20.12 */
 #define LAYER_RATIO_N 9    /* pieces keep hi * 8 <= lo * 9: W within 12.5% */
-#define LAYER_DEPTH_MAX 6  /* halvings per triangle (at most 64 pieces) */
-#define LAYER_PIECES_MAX 768 /* per frame, beyond it pieces are sent unsplit */
+#define LAYER_EDGE_LEVELS 4  /* halvings per original edge (at most 16 segments) */
+#define LAYER_PIECES_MAX 1024 /* per frame, beyond it pieces are sent unsplit (may crack) */
 unsigned ge_nds_layer_stats[3]; /* debug: pieces sent, triangles split, clipped away */
 
+static int v_before(const LVtx *a, const LVtx *b) {
+    for (int i = 0; i < 4; i++)
+        if (a->c[i] != b->c[i]) return a->c[i] < b->c[i];
+    return 1;
+}
+
+static void lerp_raw(const LVtx *a, const LVtx *b, int32_t da, int32_t db, LVtx *o);
+/* the point where the edge crosses (da, db: signed distances): computed from the same end either way */
 static void lerp_v(const LVtx *a, const LVtx *b, int32_t da, int32_t db, LVtx *o) {
+    if (v_before(a, b)) lerp_raw(a, b, da, db, o);
+    else lerp_raw(b, a, db, da, o);
+}
+
+static void mid_v(const LVtx *a, const LVtx *b, LVtx *o) {
+    lerp_v(a, b, 1, -1, o);
+}
+
+static void lerp_raw(const LVtx *a, const LVtx *b, int32_t da, int32_t db, LVtx *o) {
     int64_t den = (int64_t)da - db; /* da >= 0 > db, or the reverse */
     for (int i = 0; i < 4; i++) o->c[i] = a->c[i] + (int32_t)div64((int64_t)(b->c[i] - a->c[i]) * da, den);
     o->s = a->s + (int32_t)div64((int64_t)(b->s - a->s) * da, den);
@@ -382,24 +399,31 @@ static void emit_layer(const LVtx *v) {
     vertex_clip(mul_div(v->c[0], d, v->c[3]), mul_div(v->c[1], d, v->c[3]), 0, d);
 }
 
-static void layer_tri(const LVtx *a, const LVtx *b, const LVtx *c, int depth) {
-    int32_t wa = a->c[3], wb = b->c[3], wc = c->c[3];
-    int32_t lo = wa < wb ? wa : wb, hi = wa < wb ? wb : wa;
-    if (wc < lo) lo = wc;
-    if (wc > hi) hi = wc;
-    if ((int64_t)hi * 8 > (int64_t)lo * LAYER_RATIO_N && depth < LAYER_DEPTH_MAX && sLayerPieces < LAYER_PIECES_MAX) {
-        /* halve the edge whose ends differ most in W; winding kept */
-        int32_t eab = wa > wb ? wa - wb : wb - wa, ebc = wb > wc ? wb - wc : wc - wb, eca = wc > wa ? wc - wa : wa - wc;
+/* Pieces must meet without T-junctions (cracks show the clear color): an edge is halved by a rule of its own
+ * ends only (W ratio above LAYER_RATIO, fewer than LAYER_EDGE_LEVELS halvings), at a midpoint that does not
+ * depend on the direction it is walked, so the two triangles sharing it cut it at the same points. */
+static int edge_split(const LVtx *a, const LVtx *b, int level) {
+    int32_t lo = a->c[3] < b->c[3] ? a->c[3] : b->c[3], hi = a->c[3] < b->c[3] ? b->c[3] : a->c[3];
+    return level < LAYER_EDGE_LEVELS && (int64_t)hi * 8 > (int64_t)lo * LAYER_RATIO_N;
+}
+
+static void layer_tri(const LVtx *a, const LVtx *b, const LVtx *c, int lab, int lbc, int lca) {
+    int sab = edge_split(a, b, lab), sbc = edge_split(b, c, lbc), sca = edge_split(c, a, lca);
+    if ((sab || sbc || sca) && sLayerPieces < LAYER_PIECES_MAX) {
+        /* the splittable edge with the largest W difference; winding kept */
+        int32_t eab = sab ? (a->c[3] > b->c[3] ? a->c[3] - b->c[3] : b->c[3] - a->c[3]) : -1;
+        int32_t ebc = sbc ? (b->c[3] > c->c[3] ? b->c[3] - c->c[3] : c->c[3] - b->c[3]) : -1;
+        int32_t eca = sca ? (c->c[3] > a->c[3] ? c->c[3] - a->c[3] : a->c[3] - c->c[3]) : -1;
         LVtx m;
         if (eab >= ebc && eab >= eca) {
-            lerp_v(a, b, 1, -1, &m);
-            layer_tri(a, &m, c, depth + 1), layer_tri(&m, b, c, depth + 1);
+            mid_v(a, b, &m);
+            layer_tri(a, &m, c, lab + 1, lab + 1, lca), layer_tri(&m, b, c, lab + 1, lbc, lab + 1);
         } else if (ebc >= eca) {
-            lerp_v(b, c, 1, -1, &m);
-            layer_tri(a, b, &m, depth + 1), layer_tri(a, &m, c, depth + 1);
+            mid_v(b, c, &m);
+            layer_tri(a, b, &m, lab, lbc + 1, lbc + 1), layer_tri(a, &m, c, lbc + 1, lbc + 1, lca);
         } else {
-            lerp_v(c, a, 1, -1, &m);
-            layer_tri(a, b, &m, depth + 1), layer_tri(&m, b, c, depth + 1);
+            mid_v(c, a, &m);
+            layer_tri(a, b, &m, lab, lca + 1, lca + 1), layer_tri(&m, b, c, lca + 1, lbc, lca + 1);
         }
         return;
     }
@@ -430,7 +454,7 @@ static void triangle_layered(const GeVtx *const v[3]) {
     MATRIX_CONTROL = GL_PROJECTION;
     MATRIX_PUSH = 0;
     if (n > 3 || !inside) ge_nds_layer_stats[1]++;
-    for (int i = 1; i + 1 < n; i++) layer_tri(&p[0], &p[i], &p[i + 1], 0);
+    for (int i = 1; i + 1 < n; i++) layer_tri(&p[0], &p[i], &p[i + 1], 0, 0, 0);
     MATRIX_POP = 1;
     MATRIX_CONTROL = GL_MODELVIEW;
     MATRIX_POP = 1;
