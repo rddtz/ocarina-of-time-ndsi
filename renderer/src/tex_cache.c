@@ -27,6 +27,15 @@ void tex_cache_begin_frame(TexCache *c) {
     c->stage_used = 0;
 }
 
+void tex_cache_set_limit(TexCache *c, uint32_t bytes) {
+    for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
+        TexEntry *e = &c->e[i];
+        if (e->used && e->tex.vram_off + e->bytes > bytes) e->used = 0;
+    }
+    c->vram_bytes = bytes;
+    if (c->ring >= bytes) c->ring = 0;
+}
+
 static uint32_t tlut_hash(TexCache *c, const TexDesc *d) {
     if (d->fmt != G_IM_FMT_CI || !d->tlut) return 0;
     uint32_t n = d->siz == G_IM_SIZ_4b ? 16 : 256;
