@@ -131,6 +131,19 @@ static void flush_poly(RspState *st, int alpha31) {
     }
 }
 
+/* N64 polygons drawn without the z-buffer (the sky, backgrounds) must not hide what follows, but the DS
+ * always writes depth: give them the far plane (clip z = 0.998 w) through a variant projection. */
+static void flush_depth(RspState *st) {
+    int far = st->tcache && (!(st->geometry_mode & G_ZBUFFER) || !(st->other_l & Z_CMP)); /* game only */
+    if (far == st->proj_far_sent) return;
+    int32_t g[16];
+    mtx_ge_proj(st->proj, g);
+    if (far)
+        for (int i = 0; i < 4; i++) g[i * 4 + 2] = (int32_t)(((int64_t)g[i * 4 + 3] * 4088) >> 12);
+    st->be->load_projection(st->be->ctx, g);
+    st->proj_far_sent = far;
+}
+
 static int two_cycle(const RspState *st) {
     return (st->other_h & (3u << G_MDSFT_CYCLETYPE)) == G_CYC_2CYCLE;
 }
@@ -220,10 +233,13 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         return;
     }
     const GeVtx *va = shaded(st, a);
-    int alpha31 = va->a >> 3;
+    /* N64: only a blending render mode (FORCE_BL) makes the combiner alpha a transparency; otherwise the
+     * surface is opaque, and with G_FOG the shade alpha is the fog factor anyway */
+    int alpha31 = (st->other_l & FORCE_BL) ? va->a >> 3 : 31;
     if (!alpha31) return; /* DS alpha 0 draws wireframe; the N64 polygon is invisible */
     const GeVtx *vb = shaded(st, b), *vc = shaded(st, c);
     flush_model(st);
+    flush_depth(st);
     flush_tex(st);
     flush_poly(st, alpha31);
     st->cnt.tris++;
@@ -355,6 +371,7 @@ static void matrix(RspState *st, uint32_t w0, uint32_t w1) {
         int32_t g[16];
         mtx_ge_proj(st->proj, g);
         st->be->load_projection(st->be->ctx, g);
+        st->proj_far_sent = 0;
     }
 }
 

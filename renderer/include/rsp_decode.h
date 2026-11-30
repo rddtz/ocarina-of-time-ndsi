@@ -61,7 +61,8 @@ typedef struct {
     int32_t model[RSP_MTX_DEPTH][16]; /* s15.16 */
     int model_top;
     int model_dirty;
-    int poly_sent;               /* cull | alpha << 2 last given to set_poly */
+    int poly_sent;
+    int proj_far_sent;           /* 1: the GE holds the push-to-far-plane projection */               /* cull | alpha << 2 last given to set_poly */
     RspLights lights;
     int32_t light_coeff[RSP_LIGHTS_MAX][3]; /* Q12 light dirs in model space */
     int lights_dirty;
