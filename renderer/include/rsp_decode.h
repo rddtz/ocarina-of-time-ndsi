@@ -69,6 +69,7 @@ typedef struct {
     int lights_dirty;
     RdpTex rdp;
     uint8_t tex_on, tex_tile;
+    uint8_t draw_tile;           /* the tile triangles sample (draw_tile()), set with the combiner program */
     uint16_t tex_sc, tex_tc;     /* G_TEXTURE scale, 0.16 */
     uint32_t other_h;            /* G_SETOTHERMODE_H word */
     uint32_t other_l;            /* G_SETOTHERMODE_L word (render mode, alpha compare, z source) */
