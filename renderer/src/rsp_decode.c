@@ -221,9 +221,15 @@ static int two_cycle(const RspState *st) {
 
 static void bind_tile(RspState *st, int tile, int want) {
     const GeTex *t = 0;
+    st->tex_missing = 0;
     if (want) {
         TexDesc d;
-        if (!rdp_tex_desc(&st->rdp, tile, &d)) t = tex_cache_get(st->tcache, &d);
+        if (!rdp_tex_desc(&st->rdp, tile, &d)) {
+            t = tex_cache_get(st->tcache, &d);
+            /* not loaded (staging or VRAM full this frame): the triangles wait for it rather than show
+             * untextured (shadows as solid black) */
+            st->tex_missing = !t;
+        }
     }
     /* the DS multiplies texture color into the vertex color: a texture the combiner reads for alpha only
      * (fonts, window frames: color = PRIM, alpha = TEXEL0 * PRIM) must look white */
@@ -272,6 +278,7 @@ static int two_pass_alpha(RspState *st, int two) {
 static void flush_tex(RspState *st) {
     if (!st->tex_dirty) return;
     st->tex_dirty = 0;
+    st->tex_missing = 0;
     PROF_BEGIN();
     int two = two_cycle(st);
     int mask = st->tex_on ? cc_texel_mask(st->combine, two) : 0;
@@ -398,6 +405,7 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         return;
     }
     flush_tex(st); /* before shading: it picks the tile the texture coordinates follow */
+    if (st->tex_missing) return;
     const GeVtx *va = shaded(st, a);
     /* N64: only a blending render mode (FORCE_BL) makes the combiner alpha a transparency; otherwise the
      * surface is opaque, and with G_FOG the shade alpha is the fog factor anyway */
@@ -408,6 +416,28 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     flush_depth(st);
     flush_poly(st, alpha31, flush_fog(st));
     st->cnt.tris++;
+#ifdef RSP_TRI_LOG /* debug: state of triangles matching RSP_TRI_LOG_IF (an expression over st) */
+    {
+        static int sLeft = RSP_TRI_LOG;
+        static uint64_t sSeen[RSP_TRI_LOG];
+        int dup = 0;
+        for (int i = 0; i < RSP_TRI_LOG - sLeft; i++) dup |= sSeen[i] == (st->combine ^ (uint64_t)st->other_l << 40);
+        if (sLeft > 0 && !dup && dsi_print && (RSP_TRI_LOG_IF)) {
+            char b[64];
+            const RdpTile *tl = &st->rdp.tile[st->draw_tile];
+            sSeen[RSP_TRI_LOG - sLeft] = st->combine ^ (uint64_t)st->other_l << 40;
+            sLeft--;
+            snprintf(b, sizeof b, "%06lx%08lx L%08lx f%d%d %dx%d a%d t%d g%lx\n", (unsigned long)(st->combine >> 32),
+                     (unsigned long)(uint32_t)st->combine, (unsigned long)st->other_l, tl->fmt, tl->siz,
+                     (tl->lrs - tl->uls) / 4 + 1, (tl->lrt - tl->ult) / 4 + 1, alpha31,
+                     st->tex_bound ? st->tex_bound->format : -1, (unsigned long)st->geometry_mode);
+            dsi_print(b);
+            snprintf(b, sizeof b, "st %d,%d %d,%d %d,%d sc%x,%x sh%d,%d\n", va->s, va->t, vb->s, vb->t, vc->s, vc->t,
+                     st->tex_sc, st->tex_tc, tl->shifts, tl->shiftt);
+            dsi_print(b);
+        }
+    }
+#endif
     PROF_BEGIN_F();
     if (st->tp_on == 1) {
         rsp_tp_stats[0]++;
