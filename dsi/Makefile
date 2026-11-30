@@ -120,8 +120,16 @@ $(NITRO)/oot/oot_dsi.vrom: $(VROM)
 	@mkdir -p $(dir $@)
 	ln -f $< $@
 
-$(TARGET).nds: $(TARGET).elf $(NITRO)/oot/oot_dsi.vrom
-	ndstool -c $@ -9 $< $(_ARM7_ELF) -d $(NITRO)
+# ARM7: calico's default without maxmod, plus the DSi sound output setup (dsi/arm7/main.c)
+ARM7_ELF := $(BUILD)/arm7.elf
+$(BUILD)/arm7.o: $(ROOT)/dsi/arm7/main.c
+	@mkdir -p $(dir $@)
+	$(CC) -march=armv4t -mthumb -mcpu=arm7tdmi -O2 -Wall -DARM7 -D__NDS__ -I$(DEVKITPRO)/calico/include -c -o $@ $<
+$(ARM7_ELF): $(BUILD)/arm7.o
+	$(CC) -march=armv4t -mthumb -mcpu=arm7tdmi -specs=$(DEVKITPRO)/calico/share/ds7.specs $< -L$(DEVKITPRO)/calico/lib -lcalico_ds7 -o $@
+
+$(TARGET).nds: $(TARGET).elf $(ARM7_ELF) $(NITRO)/oot/oot_dsi.vrom
+	ndstool -c $@ -9 $< -7 $(ARM7_ELF) -d $(NITRO)
 
 clean:
 	rm -rf $(BUILD) $(TARGET).elf $(TARGET).nds
