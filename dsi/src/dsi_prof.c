@@ -17,6 +17,7 @@
 #endif
 unsigned short gProfBucket[PROF_N];
 unsigned short gProfItcmB[512]; /* ITCM 0x01ff8000-0x01ffffff in 64-byte buckets */
+unsigned short gProfLr[PROF_N]; /* samples in ITCM (soft-float, renderer): the caller's return address, as gProfBucket */
 unsigned gProfOther, gProfItcm, gProfTotal;
 volatile int gProfOn;
 
@@ -53,6 +54,21 @@ __attribute__((naked, target("arm"))) static void prof_irq(void) {
         "ldrh r3, [r2]\n"
         "add r3, r3, #1\n"
         "strh r3, [r2]\n"
+        /* the interrupted thread's lr (system mode, banked away from IRQ mode): who called the ITCM code */
+        "mrs r2, cpsr\n"
+        "msr cpsr_c, #0xdf\n"     /* system mode, IRQs off */
+        "mov r3, lr\n"
+        "msr cpsr_c, r2\n"
+        "sub r3, r3, #0x02000000\n"
+        "cmp r3, #0x00800000\n"
+        "bhs 3f\n"
+        "ldr r2, =gProfLr\n"
+        "mov r3, r3, lsr #8\n"
+        "add r2, r2, r3, lsl #1\n"
+        "ldrh r3, [r2]\n"
+        "add r3, r3, #1\n"
+        "strh r3, [r2]\n"
+        "3:\n"
         "ldr r1, =gProfItcm\n"
         "2:\n"
         "ldr r2, [r1]\n"
@@ -65,6 +81,7 @@ __attribute__((naked, target("arm"))) static void prof_irq(void) {
 void dsi_prof_start(void) {
     memset(gProfBucket, 0, sizeof gProfBucket);
     memset(gProfItcmB, 0, sizeof gProfItcmB);
+    memset(gProfLr, 0, sizeof gProfLr);
     gProfOther = gProfItcm = gProfTotal = 0;
     TIMER_CR(1) = 0;
     TIMER_DATA(1) = (u16)(65536 - 262); /* 33.514 MHz / 64 / 262 = ~2 kHz */
@@ -97,6 +114,26 @@ void dsi_prof_report(int lines) {
         }
         snprintf(b, sizeof b, "p3 itcm %u", gProfItcm);
         dsi_print(b);
+        page = DSI_PROF_PAGES + 1;
+        return;
+    }
+    if (page == DSI_PROF_PAGES + 1) { /* callers of ITCM code */
+        unsigned prev = 0, prevn = 0;
+        for (int l = 0; l < 2 * lines; l++) {
+            unsigned best = 0, bi = 0;
+            for (unsigned i = 0; i < PROF_N; i++)
+                if (gProfLr[i] > best && !(done[i >> 4] & (1u << (i & 15)))) best = gProfLr[i], bi = i;
+            if (!best) break;
+            done[bi >> 4] |= 1u << (bi & 15);
+            if (!(l & 1)) {
+                prev = bi, prevn = best;
+                continue;
+            }
+            snprintf(b, sizeof b, "%06x %4u %06x %4u", (PROF_BASE + (prev << PROF_SHIFT)) & 0xFFFFFF, prevn,
+                     (PROF_BASE + (bi << PROF_SHIFT)) & 0xFFFFFF, best);
+            dsi_print(b);
+        }
+        dsi_print("lr callers of itcm");
         page = 0;
         return;
     }

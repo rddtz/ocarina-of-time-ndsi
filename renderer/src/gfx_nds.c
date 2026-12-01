@@ -21,12 +21,15 @@ static unsigned sTris;
 extern volatile int ge_nds_vblank_pending;
 extern int ge_nds_vblank_worker;
 void ge_nds_vblank_work(void);
+int ge_nds_frame_sent(void);
 
 static int vblank_entry(void *arg) {
     (void)arg;
     for (;;) {
         swiWaitForVBlank();
-        if (ge_nds_vblank_pending) {
+        /* only once the GE has the whole frame (its swap is this VBlank); while the DMA still feeds it, the
+         * old frame stays on screen another retrace */
+        if (ge_nds_vblank_pending && ge_nds_frame_sent()) {
             ge_nds_vblank_work();
             ge_nds_vblank_pending = 0;
         }

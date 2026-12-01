@@ -7,10 +7,114 @@
  */
 #include <nds.h>
 #include <stdio.h>
-#include <nds/arm9/postest.h>
 #include "ge_nds.h"
+#include "ge_layer.h"
 
 #define QUEUE_MAX 256
+
+/* Geometry commands go through one emitter (ge_gx1, gx_vertex, gx_mtx4x4); nothing reads the GE back during a
+ * frame (vertex positions for decals and layers come from cpu_clip, not POS_TEST).
+ * Transport: GE registers written directly (default), or with GE_GX_DMA a RAM buffer that DMA feeds to the
+ * GXFIFO in the background (DMA_START_FIFO), two buffers, one filling while the other drains. In melonDS the
+ * DMA path measured no faster (Kokiri bench 4120 vs 4070 VBlanks / 600 frames): the CPU, not the GE, is the
+ * limit, and the DMA's bus time cancels the cheaper stores. Kept as a switch for hardware tests. */
+#define GX_MTX_LOAD_4x4 0x16
+#define GX_COLOR 0x20
+#define GX_TEXCOORD 0x22
+#define GX_VTX_16 0x23
+#define GX_POLYGON_ATTR 0x29
+#define GX_TEXIMAGE_PARAM 0x2A
+#define GX_PLTT_BASE 0x2B
+#define GX_BEGIN_VTXS 0x40
+#define GX_SWAP_BUFFERS 0x50
+#define GX_VIEWPORT 0x60
+
+#ifdef GE_GX_DMA
+#define GX_DMA 1           /* calico uses channels 0 and 3 */
+#define GX_WORDS 6144      /* per buffer */
+static u32 sGx[2][GX_WORDS] __attribute__((aligned(32)));
+static int sGxBuf;
+static u32 sGxLen;
+
+static void gx_kick(void) {
+    if (!sGxLen) return;
+    u32 *b = sGx[sGxBuf];
+    DC_FlushRange(b, sGxLen * 4);
+    while (DMA_CR(GX_DMA) & DMA_BUSY) {}
+    DMA_SRC(GX_DMA) = (u32)b;
+    DMA_DEST(GX_DMA) = 0x4000400;
+    DMA_CR(GX_DMA) = DMA_FIFO | sGxLen;
+    sGxBuf ^= 1, sGxLen = 0;
+}
+
+/* all commands sent and executed (SWAP_BUFFERS waits for the VBlank in the GE, not in the FIFO) */
+static int gx_idle(void) {
+    return !sGxLen && !(DMA_CR(GX_DMA) & DMA_BUSY) && !(GFX_STATUS & (0x1FFu << 16));
+}
+
+__attribute__((noinline)) static u32 *gx_take_slow(u32 n) {
+    gx_kick();
+    u32 *q = &sGx[sGxBuf][sGxLen];
+    sGxLen += n;
+    return q;
+}
+
+static inline u32 *gx_take(u32 n) {
+    if (__builtin_expect(sGxLen + n > GX_WORDS, 0)) return gx_take_slow(n);
+    u32 *q = &sGx[sGxBuf][sGxLen];
+    sGxLen += n;
+    return q;
+}
+
+/* one command per header word; a parameterless command gets a 0 word after it (read either as its dummy
+ * parameter or as a header of four NOPs) */
+__attribute__((noinline)) void ge_gx1(u32 id, u32 p) {
+    u32 *q = gx_take(2);
+    q[0] = id, q[1] = p;
+}
+
+/* color, texture coordinate and v16 position in one packed header */
+static inline void gx_vertex(uint8_t r, uint8_t g, uint8_t b, int16_t s, int16_t t, int16_t x, int16_t y, int16_t z) {
+    u32 *q = gx_take(5);
+    q[0] = GX_COLOR | GX_TEXCOORD << 8 | GX_VTX_16 << 16;
+    q[1] = RGB15(r >> 3, g >> 3, b >> 3);
+    q[2] = (u16)s | (u32)t << 16;
+    q[3] = (u16)x | (u32)y << 16;
+    q[4] = (u16)z;
+}
+
+static void gx_mtx4x4(const int32_t m[16]) {
+    u32 *q = gx_take(17);
+    q[0] = GX_MTX_LOAD_4x4;
+    for (int i = 0; i < 16; i++) q[1 + i] = (u32)m[i];
+}
+#else
+static void gx_kick(void) {}
+
+static int gx_idle(void) {
+    return !(GFX_STATUS & (0x1FFu << 16));
+}
+
+/* command id -> its register (0x04000400 + id * 4); a parameterless command takes any value */
+__attribute__((noinline)) void ge_gx1(u32 id, u32 p) {
+    *(vu32 *)(0x04000400 + id * 4) = p;
+}
+
+static inline void gx_vertex(uint8_t r, uint8_t g, uint8_t b, int16_t s, int16_t t, int16_t x, int16_t y, int16_t z) {
+    GFX_COLOR = RGB15(r >> 3, g >> 3, b >> 3);
+    GFX_TEX_COORD = (u16)s | (u32)t << 16;
+    GFX_VERTEX16 = (u16)x | (u32)y << 16;
+    GFX_VERTEX16 = (u16)z;
+}
+
+static void gx_mtx4x4(const int32_t m[16]) {
+    for (int i = 0; i < 16; i++) MATRIX_LOAD4x4 = m[i];
+}
+#endif
+
+static void gx0(u32 id) {
+    ge_gx1(id, 0);
+}
 
 static int sCull = GE_CULL_NONE, sAlpha = 31;
 static int sVp[4] = {0, 0, 256, 192};
@@ -86,7 +190,30 @@ static void fog_apply(void) {
 }
 
 static void load4x4(const int32_t m[16]) {
-    for (int i = 0; i < 16; i++) MATRIX_LOAD4x4 = m[i];
+    gx_mtx4x4(m);
+}
+
+/* The game's matrices as last loaded, and clip = modelview * projection as the GE computes it (20.12,
+ * truncated), for cpu_clip */
+static int32_t sMv[16], sProj[16], sClipM[16];
+static int sClipDirty = 1;
+
+static void clip_update(void) {
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++) {
+            int64_t acc = 0;
+            for (int k = 0; k < 4; k++) acc += (int64_t)sMv[i * 4 + k] * sProj[k * 4 + j];
+            sClipM[i * 4 + j] = (int32_t)(acc >> 12);
+        }
+    sClipDirty = 0;
+}
+
+/* clip coordinates of a v16 vertex with the current matrices: what POS_TEST returns, without the readback */
+static void cpu_clip(const GeVtx *v, int32_t c[4]) {
+    if (sClipDirty) clip_update();
+    for (int j = 0; j < 4; j++)
+        c[j] = (int32_t)(((int64_t)v->x * sClipM[j] + (int64_t)v->y * sClipM[4 + j] + (int64_t)v->z * sClipM[8 + j] +
+                          ((int64_t)sClipM[12 + j] << 12)) >> 12);
 }
 
 int ge_nds_vram_banks = 2; /* 2: A+B (256K), 4: A-D (512K; the sub screen must not use C) */
@@ -153,13 +280,12 @@ int ge_nds_queue_dropped(void) {
 extern volatile int ge_nds_vblank_pending;
 extern int ge_nds_vblank_worker;
 void ge_nds_vblank_work(void);
-static int sLayerPieces; /* layered triangle pieces this frame (triangle_layered) */
 static void begin_frame(void *ctx) {
     (void)ctx;
     while (ge_nds_vblank_pending) swiWaitForVBlank(); /* the last frame's uploads come first */
-    sLayerPieces = 0;
-    glPolyFmt(poly_fmt(sCull, sAlpha));
-    glBegin(GL_TRIANGLES);
+    ge_layer_begin_frame();
+    ge_gx1(GX_POLYGON_ATTR, poly_fmt(sCull, sAlpha));
+    ge_gx1(GX_BEGIN_VTXS, GL_TRIANGLES);
 }
 
 /* per-frame GE usage: peak polygon and vertex RAM entries, frames over the 2048/6144 limit */
@@ -193,8 +319,8 @@ void ge_nds_capture_release(void) {
 
 static void end_frame(void *ctx) {
     (void)ctx;
-    glEnd();
     {
+        /* the GE is behind the CPU: counts of the part of the frame it has processed (stats only) */
         unsigned p = GFX_POLYGON_RAM_USAGE, v = GFX_VERTEX_RAM_USAGE;
         if (p > sPolyPeak) sPolyPeak = p;
         if (v > sVtxPeak) sVtxPeak = v;
@@ -204,15 +330,22 @@ static void end_frame(void *ctx) {
         }
     }
     /* translucent polygons in submission order, as the N64 paints them; depth = clip W (set_depth) */
-    glFlush(GL_TRANS_MANUALSORT | GL_WBUFFERING);
+    ge_gx1(GX_SWAP_BUFFERS, GL_TRANS_MANUALSORT | GL_WBUFFERING);
+    gx_kick();
     fog_latch();
     if (ge_nds_vblank_worker) {
         /* the work of the coming VBlank runs on the worker thread (gfx_nds.c): the game goes on meanwhile */
         ge_nds_vblank_pending = 1;
         return;
     }
+    while (!gx_idle()) {}
     swiWaitForVBlank();
     ge_nds_vblank_work();
+}
+
+/* the frame flushed by end_frame reached the GE (its swap happens at this VBlank) */
+int ge_nds_frame_sent(void) {
+    return gx_idle();
 }
 
 /* After the swap at VBlank, before the 3D engine starts on the new list (line 215 on hardware): the frame's
@@ -242,20 +375,24 @@ static void set_viewport(void *ctx, int x, int y, int w, int h) {
     if (w <= 0 || h <= 0) return;
     sVp[0] = x, sVp[1] = y, sVp[2] = w, sVp[3] = h;
     /* DS viewport is (x1, y1, x2, y2) with y counted from the bottom. */
-    glViewport(x, 192 - (y + h), x + w - 1, 191 - y);
+    ge_gx1(GX_VIEWPORT, (u32)x | (u32)(192 - (y + h)) << 8 | (u32)(x + w - 1) << 16 | (u32)(191 - y) << 24);
 }
 
 static void load_projection(void *ctx, const int32_t m[16]) {
     (void)ctx;
-    MATRIX_CONTROL = GL_PROJECTION;
+    ge_gx1(GX_MTX_MODE, GL_PROJECTION);
     load4x4(m);
-    MATRIX_CONTROL = GL_MODELVIEW;
+    ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
+    for (int i = 0; i < 16; i++) sProj[i] = m[i];
+    sClipDirty = 1;
 }
 
 static void load_modelview(void *ctx, const int32_t m[16]) {
     (void)ctx;
-    MATRIX_CONTROL = GL_MODELVIEW;
+    ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
     load4x4(m);
+    for (int i = 0; i < 16; i++) sMv[i] = m[i];
+    sClipDirty = 1;
 }
 
 static void set_poly(void *ctx, int cull, int alpha31) {
@@ -263,14 +400,12 @@ static void set_poly(void *ctx, int cull, int alpha31) {
     sCull = cull;
     sAlpha = alpha31;
     /* Polygon attributes latch on the next BEGIN_VTXS. */
-    glPolyFmt(poly_fmt(sCull, sAlpha));
-    glBegin(GL_TRIANGLES);
+    ge_gx1(GX_POLYGON_ATTR, poly_fmt(sCull, sAlpha));
+    ge_gx1(GX_BEGIN_VTXS, GL_TRIANGLES);
 }
 
 static inline void vertex(const GeVtx *v) {
-    glColor3b(v->r, v->g, v->b);
-    glTexCoord2t16(v->s, v->t);
-    glVertex3v16(v->x, v->y, v->z);
+    gx_vertex(v->r, v->g, v->b, v->s, v->t, v->x, v->y, v->z);
 }
 
 /* Depth (set_depth). The frame is W-buffered: a pixel's depth is its clip W (20.12, 24 bits), linear in distance,
@@ -301,17 +436,19 @@ static int32_t mul_div(int32_t v, int32_t num, int32_t den) {
     return sat(div64((int64_t)v * num, den));
 }
 
-/* a vertex at clip coordinates (x, y, z, w): needs the identity modelview, the projection matrix selected */
-static void vertex_clip(int32_t x, int32_t y, int32_t z, int32_t w) {
+/* a vertex at clip coordinates (x, y, z, w) with color and texture coordinate: needs the identity modelview,
+ * the projection matrix selected */
+__attribute__((noinline)) void ge_vertex_clip(uint8_t r, uint8_t g, uint8_t b, int16_t s, int16_t t, int32_t x,
+                                                  int32_t y, int32_t z, int32_t w) {
     const int32_t m[16] = {x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, w};
-    load4x4(m);
-    glVertex3v16(1 << 12, 1 << 12, 1 << 12);
+    gx_mtx4x4(m);
+    gx_vertex(r, g, b, s, t, 1 << 12, 1 << 12, 1 << 12);
 }
 
-static void pos_test(const GeVtx *v, int32_t c[4]) {
-    PosTest(v->x, v->y, v->z);
-    c[0] = GFX_POS_RESULT[0], c[1] = GFX_POS_RESULT[1], c[2] = GFX_POS_RESULT[2], c[3] = GFX_POS_RESULT[3];
+void ge_cpu_clip(const GeVtx *v, int32_t c[4]) {
+    cpu_clip(v, c);
 }
+#define pos_test ge_cpu_clip
 
 #ifdef RSP_PICK_X
 /* debug probe (RSP_PICK_X/Y): does this triangle, with the current matrices, cover DS pixel (px, py)? *w: its
@@ -367,143 +504,6 @@ static int depth_rewrite(int32_t c[3][4]) {
     return 1;
 }
 
-/* No-z layers (FLAT, FAR): the N64 paints these in order; the DS orders by depth only. A triangle sent with one
- * W for all its vertices (a layer) is ordered exactly but its texture turns affine, so a triangle whose W
- * varies (sky boxes: big faces, some reaching behind the camera) is first clipped to the view (W > 0 and the
- * screen) and then halved until W varies by less than LAYER_RATIO within each piece; each piece goes out on
- * the layer. Attributes are interpolated in clip space, which is linear (perspective-correct). */
-typedef struct {
-    int32_t c[4];
-    int32_t s, t, r, g, b;
-} LVtx;
-
-#define LAYER_W_MIN 64     /* near clip, 20.12 */
-#define LAYER_RATIO_N 9    /* pieces keep hi * 8 <= lo * 9: W within 12.5% */
-#define LAYER_EDGE_LEVELS 4  /* halvings per original edge (at most 16 segments) */
-#define LAYER_PIECES_MAX 1024 /* per frame, beyond it pieces are sent unsplit (may crack) */
-unsigned ge_nds_layer_stats[3]; /* debug: pieces sent, triangles split, clipped away */
-
-static int v_before(const LVtx *a, const LVtx *b) {
-    for (int i = 0; i < 4; i++)
-        if (a->c[i] != b->c[i]) return a->c[i] < b->c[i];
-    return 1;
-}
-
-static void lerp_raw(const LVtx *a, const LVtx *b, int32_t da, int32_t db, LVtx *o);
-/* the point where the edge crosses (da, db: signed distances): computed from the same end either way */
-static void lerp_v(const LVtx *a, const LVtx *b, int32_t da, int32_t db, LVtx *o) {
-    if (v_before(a, b)) lerp_raw(a, b, da, db, o);
-    else lerp_raw(b, a, db, da, o);
-}
-
-static void mid_v(const LVtx *a, const LVtx *b, LVtx *o) {
-    lerp_v(a, b, 1, -1, o);
-}
-
-static void lerp_raw(const LVtx *a, const LVtx *b, int32_t da, int32_t db, LVtx *o) {
-    int64_t den = (int64_t)da - db; /* da >= 0 > db, or the reverse */
-    for (int i = 0; i < 4; i++) o->c[i] = a->c[i] + (int32_t)div64((int64_t)(b->c[i] - a->c[i]) * da, den);
-    o->s = a->s + (int32_t)div64((int64_t)(b->s - a->s) * da, den);
-    o->t = a->t + (int32_t)div64((int64_t)(b->t - a->t) * da, den);
-    o->r = a->r + (int32_t)div64((int64_t)(b->r - a->r) * da, den);
-    o->g = a->g + (int32_t)div64((int64_t)(b->g - a->g) * da, den);
-    o->b = a->b + (int32_t)div64((int64_t)(b->b - a->b) * da, den);
-}
-
-static int32_t plane_dist(const LVtx *v, int p) {
-    switch (p) {
-        case 0: return v->c[3] - LAYER_W_MIN;
-        case 1: return v->c[3] - v->c[0];
-        case 2: return v->c[3] + v->c[0];
-        case 3: return v->c[3] - v->c[1];
-        default: return v->c[3] + v->c[1];
-    }
-}
-
-/* Sutherland-Hodgman against W >= LAYER_W_MIN and |X|, |Y| <= W; returns the vertex count */
-static int clip_poly(LVtx *v, int n, LVtx *tmp) {
-    for (int p = 0; p < 5 && n >= 3; p++) {
-        int m = 0;
-        for (int i = 0; i < n; i++) {
-            const LVtx *a = &v[i], *b = &v[(i + 1) % n];
-            int32_t da = plane_dist(a, p), db = plane_dist(b, p);
-            if (da >= 0) tmp[m++] = *a;
-            if ((da >= 0) != (db >= 0)) lerp_v(a, b, da, db, &tmp[m++]);
-        }
-        for (int i = 0; i < m; i++) v[i] = tmp[i];
-        n = m;
-    }
-    return n;
-}
-
-static void emit_layer(const LVtx *v) {
-    int32_t d = sDepth;
-    glColor3b((uint8_t)v->r, (uint8_t)v->g, (uint8_t)v->b);
-    glTexCoord2t16((int16_t)v->s, (int16_t)v->t);
-    vertex_clip(mul_div(v->c[0], d, v->c[3]), mul_div(v->c[1], d, v->c[3]), 0, d);
-}
-
-/* Pieces must meet without T-junctions (cracks show the clear color): an edge is halved by a rule of its own
- * ends only (W ratio above LAYER_RATIO, fewer than LAYER_EDGE_LEVELS halvings), at a midpoint that does not
- * depend on the direction it is walked, so the two triangles sharing it cut it at the same points. */
-static int edge_split(const LVtx *a, const LVtx *b, int level) {
-    int32_t lo = a->c[3] < b->c[3] ? a->c[3] : b->c[3], hi = a->c[3] < b->c[3] ? b->c[3] : a->c[3];
-    return level < LAYER_EDGE_LEVELS && (int64_t)hi * 8 > (int64_t)lo * LAYER_RATIO_N;
-}
-
-static void layer_tri(const LVtx *a, const LVtx *b, const LVtx *c, int lab, int lbc, int lca) {
-    int sab = edge_split(a, b, lab), sbc = edge_split(b, c, lbc), sca = edge_split(c, a, lca);
-    if ((sab || sbc || sca) && sLayerPieces < LAYER_PIECES_MAX) {
-        /* the splittable edge with the largest W difference; winding kept */
-        int32_t eab = sab ? (a->c[3] > b->c[3] ? a->c[3] - b->c[3] : b->c[3] - a->c[3]) : -1;
-        int32_t ebc = sbc ? (b->c[3] > c->c[3] ? b->c[3] - c->c[3] : c->c[3] - b->c[3]) : -1;
-        int32_t eca = sca ? (c->c[3] > a->c[3] ? c->c[3] - a->c[3] : a->c[3] - c->c[3]) : -1;
-        LVtx m;
-        if (eab >= ebc && eab >= eca) {
-            mid_v(a, b, &m);
-            layer_tri(a, &m, c, lab + 1, lab + 1, lca), layer_tri(&m, b, c, lab + 1, lbc, lab + 1);
-        } else if (ebc >= eca) {
-            mid_v(b, c, &m);
-            layer_tri(a, b, &m, lab, lbc + 1, lbc + 1), layer_tri(a, &m, c, lbc + 1, lbc + 1, lca);
-        } else {
-            mid_v(c, a, &m);
-            layer_tri(a, b, &m, lab, lca + 1, lca + 1), layer_tri(&m, b, c, lca + 1, lbc, lca + 1);
-        }
-        return;
-    }
-    sLayerPieces++;
-    ge_nds_layer_stats[0]++;
-    emit_layer(a), emit_layer(b), emit_layer(c);
-}
-
-static void triangle_layered(const GeVtx *const v[3]) {
-    LVtx p[16], tmp[16];
-    for (int i = 0; i < 3; i++) {
-        pos_test(v[i], p[i].c);
-        p[i].s = v[i]->s, p[i].t = v[i]->t, p[i].r = v[i]->r, p[i].g = v[i]->g, p[i].b = v[i]->b;
-    }
-    int n = 3;
-    int inside = 1;
-    for (int i = 0; i < 3 && inside; i++)
-        for (int q = 0; q < 5; q++)
-            if (plane_dist(&p[i], q) < 0) inside = 0;
-    if (!inside) n = clip_poly(p, 3, tmp);
-    if (n < 3) {
-        ge_nds_layer_stats[2]++;
-        return;
-    }
-    MATRIX_CONTROL = GL_MODELVIEW;
-    MATRIX_PUSH = 0;
-    MATRIX_IDENTITY = 0;
-    MATRIX_CONTROL = GL_PROJECTION;
-    MATRIX_PUSH = 0;
-    if (n > 3 || !inside) ge_nds_layer_stats[1]++;
-    for (int i = 1; i + 1 < n; i++) layer_tri(&p[0], &p[i], &p[i + 1], 0, 0, 0);
-    MATRIX_POP = 1;
-    MATRIX_CONTROL = GL_MODELVIEW;
-    MATRIX_POP = 1;
-}
-
 static void triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c) {
     (void)ctx;
     if (sDepthMode == GE_DEPTH_GAME) {
@@ -514,26 +514,23 @@ static void triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c) 
     }
     if (sDepthMode != GE_DEPTH_DECAL) {
         const GeVtx *v[3] = {a, b, c};
-        triangle_layered(v);
+        ge_layer_triangle(v, sDepth);
         return;
     }
     const GeVtx *v[3] = {a, b, c};
     int32_t clip[3][4];
     for (int i = 0; i < 3; i++) pos_test(v[i], clip[i]);
     if (!depth_rewrite(clip)) return;
-    MATRIX_CONTROL = GL_MODELVIEW;
-    MATRIX_PUSH = 0;
-    MATRIX_IDENTITY = 0;
-    MATRIX_CONTROL = GL_PROJECTION;
-    MATRIX_PUSH = 0;
-    for (int i = 0; i < 3; i++) {
-        glColor3b(v[i]->r, v[i]->g, v[i]->b);
-        glTexCoord2t16(v[i]->s, v[i]->t);
-        vertex_clip(clip[i][0], clip[i][1], clip[i][2], clip[i][3]);
-    }
-    MATRIX_POP = 1;
-    MATRIX_CONTROL = GL_MODELVIEW;
-    MATRIX_POP = 1;
+    ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
+    gx0(GX_MTX_PUSH);
+    gx0(GX_MTX_IDENTITY);
+    ge_gx1(GX_MTX_MODE, GL_PROJECTION);
+    gx0(GX_MTX_PUSH);
+    for (int i = 0; i < 3; i++)
+        ge_vertex_clip(v[i]->r, v[i]->g, v[i]->b, v[i]->s, v[i]->t, clip[i][0], clip[i][1], clip[i][2], clip[i][3]);
+    ge_gx1(GX_MTX_POP, 1);
+    ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
+    ge_gx1(GX_MTX_POP, 1);
 }
 
 static void tex_upload(void *ctx, uint32_t vram_off, const void *data, uint32_t bytes) {
@@ -563,7 +560,7 @@ static void pal_upload(void *ctx, uint32_t pal_off, const void *data, uint32_t b
 static void bind_texture(void *ctx, const GeTex *t) {
     (void)ctx;
     if (!t) {
-        GFX_TEX_FORMAT = 0;
+        ge_gx1(GX_TEXIMAGE_PARAM, 0);
     } else {
         u32 f = (t->vram_off >> 3) | ((u32)t->log_w << 20) | ((u32)t->log_h << 23) | ((u32)t->format << 26) |
                 TEXGEN_TEXCOORD;
@@ -572,10 +569,10 @@ static void bind_texture(void *ctx, const GeTex *t) {
         if (t->mirror_s) f |= GL_TEXTURE_FLIP_S | GL_TEXTURE_WRAP_S;
         if (t->mirror_t) f |= GL_TEXTURE_FLIP_T | GL_TEXTURE_WRAP_T;
         if (t->color0_transparent) f |= GL_TEXTURE_COLOR0_TRANSPARENT;
-        GFX_TEX_FORMAT = f;
-        GFX_PAL_FORMAT = t->pal_off >> 4;
+        ge_gx1(GX_TEXIMAGE_PARAM, f);
+        ge_gx1(GX_PLTT_BASE, t->pal_off >> 4);
     }
-    glBegin(GL_TRIANGLES);
+    ge_gx1(GX_BEGIN_VTXS, GL_TRIANGLES);
 }
 
 /* debug: log the rects of one frame (DSi game build provides dsi_log) */
@@ -595,40 +592,33 @@ static void rect(void *ctx, const GeRect *r) {
                  (unsigned long)(rsp_dbg_combine >> 32) & 0xFFFFFF);
         dsi_print(b);
     }
-    glMatrixMode(GL_PROJECTION);
-    glPushMatrix();
-    glMatrixMode(GL_MODELVIEW);
-    glPushMatrix();
-    glLoadIdentity();
-    glViewport(0, 0, 255, 191);
+    ge_gx1(GX_MTX_MODE, GL_PROJECTION);
+    gx0(GX_MTX_PUSH);
+    ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
+    gx0(GX_MTX_PUSH);
+    gx0(GX_MTX_IDENTITY);
+    ge_gx1(GX_VIEWPORT, 0 | 0 << 8 | 255u << 16 | 191u << 24);
     int a = r->a >> 3;
-    glPolyFmt(poly_fmt(GE_CULL_NONE, a ? a : 1));
-    glBegin(GL_QUAD);
-    glColor3b(r->r, r->g, r->b);
+    ge_gx1(GX_POLYGON_ATTR, poly_fmt(GE_CULL_NONE, a ? a : 1));
+    ge_gx1(GX_BEGIN_VTXS, GL_QUAD);
     /* clip coordinates at depth W = r->z (W-buffer), hijacked as in triangle(). The GE maps x to
      * floor((X + W) * 128 / W) and y to floor((W - Y) * 96 / W): X = ceil(x * W / 128) - W lands exactly on
      * pixel x for any W > 128 */
     int32_t w = r->z;
     int32_t x0 = (int32_t)(((int64_t)r->x0 * w + 127) / 128) - w, x1 = (int32_t)(((int64_t)r->x1 * w + 127) / 128) - w;
     int32_t y0 = w - (int32_t)(((int64_t)r->y0 * w + 95) / 96), y1 = w - (int32_t)(((int64_t)r->y1 * w + 95) / 96);
-    MATRIX_CONTROL = GL_PROJECTION;
+    ge_gx1(GX_MTX_MODE, GL_PROJECTION);
     /* ul, ll, lr, ur: counter-clockwise on screen */
-    glTexCoord2t16(r->s[0], r->t[0]);
-    vertex_clip(x0, y0, 0, w);
-    glTexCoord2t16(r->s[2], r->t[2]);
-    vertex_clip(x0, y1, 0, w);
-    glTexCoord2t16(r->s[3], r->t[3]);
-    vertex_clip(x1, y1, 0, w);
-    glTexCoord2t16(r->s[1], r->t[1]);
-    vertex_clip(x1, y0, 0, w);
-    glEnd();
-    glMatrixMode(GL_PROJECTION);
-    glPopMatrix(1);
-    glMatrixMode(GL_MODELVIEW);
-    glPopMatrix(1);
+    ge_vertex_clip(r->r, r->g, r->b, r->s[0], r->t[0], x0, y0, 0, w);
+    ge_vertex_clip(r->r, r->g, r->b, r->s[2], r->t[2], x0, y1, 0, w);
+    ge_vertex_clip(r->r, r->g, r->b, r->s[3], r->t[3], x1, y1, 0, w);
+    ge_vertex_clip(r->r, r->g, r->b, r->s[1], r->t[1], x1, y0, 0, w);
+    ge_gx1(GX_MTX_POP, 1);
+    ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
+    ge_gx1(GX_MTX_POP, 1);
     set_viewport(ctx, sVp[0], sVp[1], sVp[2], sVp[3]);
-    glPolyFmt(poly_fmt(sCull, sAlpha));
-    glBegin(GL_TRIANGLES);
+    ge_gx1(GX_POLYGON_ATTR, poly_fmt(sCull, sAlpha));
+    ge_gx1(GX_BEGIN_VTXS, GL_TRIANGLES);
 }
 
 static void set_clear(void *ctx, uint8_t r, uint8_t g, uint8_t b) {
