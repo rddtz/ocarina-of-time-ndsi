@@ -5,12 +5,43 @@
 #include "tex_decode.h"
 #include "ge_nds.h"
 #include <string.h>
+#include <stdalign.h>
+#include <nds.h>
 #include "tex_pack.h"
 #include "tex_quant.h"
 
 static RspState sRsp __attribute__((section(".sbss")));
 static TexCache sTex;
 static unsigned sTris;
+
+/* VBlank worker: a thread above the game's priority that wakes at each VBlank and, after a frame was flushed,
+ * does that VBlank's work (fog, texture uploads, capture: ge_nds_vblank_work). The game thread used to wait for
+ * the VBlank itself, idle for half a retrace per frame on average. IRQ handlers cannot do it: calico runs them on
+ * a 64-byte IRQ stack. */
+extern volatile int ge_nds_vblank_pending;
+extern int ge_nds_vblank_worker;
+void ge_nds_vblank_work(void);
+
+static int vblank_entry(void *arg) {
+    (void)arg;
+    for (;;) {
+        swiWaitForVBlank();
+        if (ge_nds_vblank_pending) {
+            ge_nds_vblank_work();
+            ge_nds_vblank_pending = 0;
+        }
+    }
+    return 0;
+}
+
+static void vblank_worker_start(void) {
+    alignas(8) static uint8_t stack[4096];
+    static Thread thread;
+    threadPrepare(&thread, vblank_entry, NULL, &stack[sizeof stack], MAIN_THREAD_PRIO - 4);
+    threadAttachLocalStorage(&thread, NULL);
+    threadStart(&thread);
+    ge_nds_vblank_worker = 1;
+}
 
 void gfx_init(void) {
     tex_swap64 = 1; /* game assets: C u64 arrays in ARM byte order */
@@ -19,6 +50,7 @@ void gfx_init(void) {
     tex_cache_init(&sTex, ge_nds_backend());
     sTex.vram_bytes = (uint32_t)ge_nds_vram_banks * 128u * 1024u;
     rsp_set_tex_cache(&sRsp, &sTex);
+    vblank_worker_start();
 }
 
 /* Framebuffer capture for the game's PreRender (pause background). The DS captures the 3D output of the
@@ -87,6 +119,7 @@ static void capture_frame(void) {
 }
 
 void gfx_start_frame(void) {
+    while (ge_nds_vblank_pending) swiWaitForVBlank(); /* the last frame's VBlank work comes first */
     capture_frame();
     /* cache entries may have been reused since the last frame */
     sRsp.tex_bound_valid = 0;

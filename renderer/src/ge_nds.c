@@ -150,9 +150,13 @@ int ge_nds_queue_dropped(void) {
     return sQueueDropped;
 }
 
+extern volatile int ge_nds_vblank_pending;
+extern int ge_nds_vblank_worker;
+void ge_nds_vblank_work(void);
 static int sLayerPieces; /* layered triangle pieces this frame (triangle_layered) */
 static void begin_frame(void *ctx) {
     (void)ctx;
+    while (ge_nds_vblank_pending) swiWaitForVBlank(); /* the last frame's uploads come first */
     sLayerPieces = 0;
     glPolyFmt(poly_fmt(sCull, sAlpha));
     glBegin(GL_TRIANGLES);
@@ -202,7 +206,20 @@ static void end_frame(void *ctx) {
     /* translucent polygons in submission order, as the N64 paints them; depth = clip W (set_depth) */
     glFlush(GL_TRANS_MANUALSORT | GL_WBUFFERING);
     fog_latch();
+    if (ge_nds_vblank_worker) {
+        /* the work of the coming VBlank runs on the worker thread (gfx_nds.c): the game goes on meanwhile */
+        ge_nds_vblank_pending = 1;
+        return;
+    }
     swiWaitForVBlank();
+    ge_nds_vblank_work();
+}
+
+/* After the swap at VBlank, before the 3D engine starts on the new list (line 215 on hardware): the frame's
+ * fog, texture and palette uploads, a display capture. On the VBlank worker thread when there is one. */
+volatile int ge_nds_vblank_pending;
+int ge_nds_vblank_worker;
+void ge_nds_vblank_work(void) {
     fog_apply();
     ge_nds_tex_sync();
     if (sCapture == 1) {
