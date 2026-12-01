@@ -162,7 +162,9 @@ void PortGfx_RunTask(OSTask *task) {
             memset(ge_nds_layer_stats, 0, sizeof ge_nds_layer_stats);
         }
 #ifdef RSP_SEG6_COUNT
-        { extern unsigned rsp_seg6_vtx; PortDbgX(" seg6 vtx loads/60f", rsp_seg6_vtx); rsp_seg6_vtx = 0; }
+        { extern unsigned rsp_seg6_vtx, rsp_seg6_drop[4]; PortDbgX(" seg6 vtx loads/60f", rsp_seg6_vtx); rsp_seg6_vtx = 0;
+          PortDbgX(" seg6 room", rsp_seg6_drop[0]); PortDbgX(" seg6 notex", rsp_seg6_drop[1]);
+          PortDbgX(" seg6 a0", rsp_seg6_drop[2]); PortDbgX(" seg6 drawn", rsp_seg6_drop[3]); memset(rsp_seg6_drop, 0, 16); }
 #endif
         PortDbgX(" tex miss", misses);
         {

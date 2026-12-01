@@ -194,6 +194,9 @@ static void flush_depth(RspState *st) {
         st->zseen = 1;
         if (st->tcache && (st->other_l & ZMODE_DEC) == ZMODE_DEC) mode = GE_DEPTH_DECAL;
     }
+#ifdef RSP_SEG6_ONTOP /* debug: segment 6 geometry drawn as an overlay layer (on top of everything) */
+    { extern int rsp_seg6_now; if (rsp_seg6_now) mode = GE_DEPTH_FLAT, d = 0x800; }
+#endif
     if (mode == st->depth_mode_sent && d == st->depth_sent) return;
     st->be->set_depth(st->be->ctx, mode, d);
     st->depth_mode_sent = mode, st->depth_sent = d;
@@ -406,6 +409,11 @@ static const GeVtx *shaded(RspState *st, uint32_t i) {
 
 #ifdef RSP_SEG6_COUNT
 unsigned rsp_seg6_vtx, rsp_seg6_tris_frame;
+int rsp_seg6_now;
+unsigned rsp_seg6_drop[4]; /* room, missing tex, alpha 0, drawn */
+#define SEG6_DROP(i) do { if (rsp_seg6_now) rsp_seg6_drop[i]++; } while (0)
+#else
+#define SEG6_DROP(i) do { } while (0)
 #endif
 static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     a >>= 1, b >>= 1, c >>= 1; /* F3DEX2 indices are stored doubled */
@@ -416,7 +424,7 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     if ((st->geometry_mode & G_CULL_BOTH) == G_CULL_BOTH) return;
     /* a pre-rendered room: the N64 paints the background over the room's opaque geometry (kept for its
      * depth only); the DS orders by depth alone, so that geometry is left out */
-    if (st->in_room && st->bg_prev && !(st->other_l & FORCE_BL)) return;
+    if (st->in_room && st->bg_prev && !(st->other_l & FORCE_BL)) { SEG6_DROP(0); return; }
     if (!st->tcache) {
         flush_model(st);
         flush_poly(st, 31, 0);
@@ -426,13 +434,14 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     }
     flush_tex(st); /* before shading: it picks the tile the texture coordinates follow */
 #ifndef RSP_DRAW_MISSING
-    if (st->tex_missing) return;
+    if (st->tex_missing) { SEG6_DROP(1); return; }
 #endif
     const GeVtx *va = shaded(st, a);
     /* N64: only a blending render mode (FORCE_BL) makes the combiner alpha a transparency; otherwise the
      * surface is opaque, and with G_FOG the shade alpha is the fog factor anyway */
     int alpha31 = blend_uses_alpha(st) ? va->a >> 3 : 31;
-    if (!alpha31) return; /* DS alpha 0 draws wireframe; the N64 polygon is invisible */
+    if (!alpha31) { SEG6_DROP(2); return; } /* DS alpha 0 draws wireframe; the N64 polygon is invisible */
+    SEG6_DROP(3);
     const GeVtx *vb = shaded(st, b), *vc = shaded(st, c);
     flush_model(st);
     flush_depth(st);
@@ -861,7 +870,8 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
         switch (op) {
             case G_VTX: {
 #ifdef RSP_SEG6_COUNT /* debug: vertex loads from segment 6 (actor objects) this frame */
-                { extern unsigned rsp_seg6_vtx, rsp_seg6_tris_frame; if ((w1 >> 24) == 0x06 || (w1 >> 24) == 0xF6) rsp_seg6_vtx++; }
+                { extern unsigned rsp_seg6_vtx, rsp_seg6_tris_frame; extern int rsp_seg6_now;
+                  rsp_seg6_now = (w1 >> 24) == 0x06 || (w1 >> 24) == 0xF6; if (rsp_seg6_now) rsp_seg6_vtx++; }
 #endif
                 PROF_BEGIN();
                 load_vertices(st, w0, w1);
