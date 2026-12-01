@@ -12,9 +12,6 @@ static uint8_t s3(uint32_t v) {
 
 int tex_swap64; /* DSi game build: asset textures are C u64 arrays, byte i of the N64 data is at i ^ 7 */
 
-uint8_t tex_byte(const uint8_t *p) {
-    return tex_swap64 ? *(const uint8_t *)((uintptr_t)p ^ 7u) : *p;
-}
 
 static void rgba5551(uint16_t c, uint8_t *o) {
     o[0] = s5(c >> 11);

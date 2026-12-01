@@ -68,7 +68,13 @@ void rdp_load_tlut(RdpTex *t, uint32_t w0, uint32_t w1) {
     uint32_t count = F(w1, 14, 10) + 1;
     const uint8_t *s = t->img;
     if (!s) return;
-    for (uint32_t i = 0; i < count && dest + i < 256; i++) t->tlut[dest + i] = (uint16_t)((tex_byte(s + i * 2) << 8) | tex_byte(s + i * 2 + 1));
+    if (dest + count > 256) count = 256 - dest;
+    if (tex_swap64 && !((uintptr_t)s & 1)) {
+        /* N64 halfword i (bytes 2i, 2i+1 at address ^ 7) is the little-endian halfword at (s + 2i) ^ 6 */
+        for (uint32_t i = 0; i < count; i++) t->tlut[dest + i] = *(const uint16_t *)((uintptr_t)(s + i * 2) ^ 6u);
+    } else {
+        for (uint32_t i = 0; i < count; i++) t->tlut[dest + i] = (uint16_t)((tex_byte(s + i * 2) << 8) | tex_byte(s + i * 2 + 1));
+    }
     if (++t->tlut_gen == 0) t->tlut_gen = 1;
 }
 
