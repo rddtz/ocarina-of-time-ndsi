@@ -68,8 +68,9 @@ void PortGfx_RunTask(OSTask *task) {
         unsigned due = dsi_vblank_count() - sPumpedVbl;
         Port3ds_PumpInput();
         Audio_PortEnsureNullChannels();
-        /* one audio update per retrace elapsed, as the N64 audio thread runs (at most 6 to catch up) */
-        if (!sPumpedVbl || due > 6) due = sPumpedVbl ? 6 : 1;
+        /* one audio update per retrace elapsed, as the N64 audio thread runs; a gameplay frame takes 8-10
+         * retraces on the DSi, so the cap must cover that or the sound has a gap every frame */
+        if (!sPumpedVbl || due > 12) due = sPumpedVbl ? 12 : 1;
         sPumpedVbl = dsi_vblank_count();
         while (due--) Port3ds_PumpAudio();
         PortSram_Tick();
