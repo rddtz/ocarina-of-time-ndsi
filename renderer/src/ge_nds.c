@@ -313,6 +313,33 @@ static void pos_test(const GeVtx *v, int32_t c[4]) {
     c[0] = GFX_POS_RESULT[0], c[1] = GFX_POS_RESULT[1], c[2] = GFX_POS_RESULT[2], c[3] = GFX_POS_RESULT[3];
 }
 
+#ifdef RSP_PICK_X
+/* debug probe (RSP_PICK_X/Y): does this triangle, with the current matrices, cover DS pixel (px, py)? *w: its
+ * clip W there (12-bit fraction, nearest vertex). Before any depth rewrite: the screen position is the same. */
+int ge_nds_pick(const GeVtx *a, const GeVtx *b, const GeVtx *c, int px, int py, int32_t *w) {
+    const GeVtx *v[3] = {a, b, c};
+    int64_t x[3], y[3];
+    int32_t wmin = INT32_MAX;
+    for (int i = 0; i < 3; i++) {
+        int32_t q[4];
+        pos_test(v[i], q);
+        if (q[3] <= 0) return 0; /* behind the camera: skip, the probe is about visible surfaces */
+        if (q[3] < wmin) wmin = q[3];
+        x[i] = sVp[0] * 16 + (int64_t)(q[0] + q[3]) * sVp[2] * 8 / q[3]; /* 1/16 px */
+        y[i] = sVp[1] * 16 + (int64_t)(q[3] - q[1]) * sVp[3] * 8 / q[3];
+    }
+    int64_t X = px * 16 + 8, Y = py * 16 + 8, s = 0;
+    int neg = 0, pos = 0;
+    for (int i = 0; i < 3; i++) {
+        int j = (i + 1) % 3;
+        s = (x[j] - x[i]) * (Y - y[i]) - (y[j] - y[i]) * (X - x[i]);
+        neg |= s < 0, pos |= s > 0;
+    }
+    *w = wmin;
+    return !(neg && pos);
+}
+#endif
+
 /* clip coordinates c[3][4] -> the ones sent; 0: nothing to draw */
 static int depth_rewrite(int32_t c[3][4]) {
     int32_t lo = c[0][3], hi = c[0][3];

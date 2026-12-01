@@ -456,6 +456,54 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     flush_model(st);
     flush_depth(st);
     flush_poly(st, alpha31, flush_fog(st));
+#ifdef RSP_PICK_X /* debug probe: the triangles over pixel (RSP_PICK_X, RSP_PICK_Y), in draw order, every RSP_PICK_EVERY frames */
+#ifndef RSP_PICK_EVERY
+#define RSP_PICK_EVERY 64
+#endif
+    {
+        extern int ge_nds_pick(const GeVtx *a, const GeVtx *b, const GeVtx *c, int px, int py, int32_t *w);
+        extern void dsi_print(const char *s);
+        extern void dsi_screen_clear(void);
+        extern int dsi_quiet;
+        static int sHits;
+        static uint32_t sFrame;
+        int32_t w;
+        if (sFrame != st->tcache->frame) sFrame = st->tcache->frame, sHits = 0;
+        if (!(sFrame % RSP_PICK_EVERY) && ge_nds_pick(va, vb, vc, RSP_PICK_X, RSP_PICK_Y, &w)) {
+            if (!sHits++) {
+                char h[40];
+                dsi_screen_clear(), dsi_quiet = 1;
+                snprintf(h, sizeof h, "PICK %d,%d frame %lu", RSP_PICK_X, RSP_PICK_Y, (unsigned long)sFrame);
+                dsi_print(h);
+                snprintf(h, sizeof h, "fog %02x%02x%02x%02x m%d o%d", st->fog_color[0], st->fog_color[1],
+                         st->fog_color[2], st->fog_color[3], st->fog_fm, st->fog_fo);
+                dsi_print(h);
+            }
+            if (sHits <= 5) {
+                char b[64];
+                TexDesc d;
+                uint32_t sig = 0;
+                int ok = !rdp_tex_desc(&st->rdp, st->draw_tile, &d);
+                if (ok) sig = (uint32_t)tex_byte(d.addr) << 24 | (uint32_t)tex_byte(d.addr + 1) << 16 |
+                              (uint32_t)tex_byte(d.addr + 2) << 8 | tex_byte(d.addr + 3);
+                snprintf(b, sizeof b, "%d c%06lx%08lx L%08lx", sHits, (unsigned long)(st->combine >> 32) & 0xFFFFFF,
+                         (unsigned long)(uint32_t)st->combine, (unsigned long)st->other_l);
+                dsi_print(b);
+                snprintf(b, sizeof b, " g%06lx d%d a%d tp%d bk%d w%ld", (unsigned long)st->geometry_mode & 0xFFFFFF,
+                         st->depth_mode_sent, alpha31, st->tp_on, st->tex_baked, (long)(w >> 12));
+                dsi_print(b);
+                snprintf(b, sizeof b, " t%d f%d%d %dx%d %08lx s%d,%d", st->draw_tile, ok ? d.fmt : 9, ok ? d.siz : 9,
+                         ok ? d.width : 0, ok ? d.height : 0, (unsigned long)sig, st->rdp.tile[st->draw_tile].shifts,
+                         st->rdp.tile[st->draw_tile].shiftt);
+                dsi_print(b);
+                snprintf(b, sizeof b, " v%02x%02x%02x %02x%02x%02x %02x%02x%02x p%02x%02x%02x%02x", va->r, va->g,
+                         va->b, vb->r, vb->g, vb->b, vc->r, vc->g, vc->b, st->prim[0], st->prim[1], st->prim[2],
+                         st->prim[3]);
+                dsi_print(b);
+            }
+        }
+    }
+#endif
     st->cnt.tris++;
 #ifdef RSP_TRI_LOG /* debug: state of triangles matching RSP_TRI_LOG_IF (an expression over st) */
     {
