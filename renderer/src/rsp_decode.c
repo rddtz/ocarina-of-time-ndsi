@@ -931,7 +931,6 @@ static int ignored(uint8_t op) {
     switch (op) {
         case G_NOOP:
         case G_SPNOOP:
-        case G_CULLDL:
         case G_BRANCH_Z:
         case G_RDPHALF_1:
         case G_RDPHALF_2:
@@ -939,6 +938,23 @@ static int ignored(uint8_t op) {
         default:
             return op >= 0xE4; /* RDP commands (M1b) */
     }
+}
+
+extern void ge_cpu_clip(const GeVtx *v, int32_t c[4]) __attribute__((weak));
+
+/* G_CULLDL: 1 when vertices v0..vn (doubled indices) all lie outside one clip plane (left, right, below,
+ * above, behind), with the matrices the triangles would use; z far is not tested */
+static int cull_dl(RspState *st, uint32_t w0, uint32_t w1) {
+    uint32_t a = (w0 & 0xFFFF) >> 1, b = (w1 & 0xFFFF) >> 1;
+    if (!ge_cpu_clip || a > b || b >= RSP_VTX_MAX) return 0;
+    flush_model(st);
+    int all = 31;
+    for (uint32_t i = a; i <= b && all; i++) {
+        int32_t c[4];
+        ge_cpu_clip(&st->vtx[i].v, c);
+        all &= (c[0] < -c[3]) | (c[0] > c[3]) << 1 | (c[1] < -c[3]) << 2 | (c[1] > c[3]) << 3 | (c[3] <= 0) << 4;
+    }
+    return all != 0;
 }
 
 int rsp_run(RspState *st, const Gfx *dl) {
@@ -1042,6 +1058,9 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
                     if ((w1 & 0xFF) == 2 && st->room_seen) st->bg_now = 1;
                 }
                 break;
+            case G_CULLDL:
+                if (!cull_dl(st, w0, w1)) break;
+                /* fall through: off screen, end this display list */
             case G_ENDDL:
                 if (depth == 0) return RSP_OK;
                 pc = stack[--depth];
