@@ -76,9 +76,15 @@ def includes():
     return inc
 
 
-def native_segments():
+def native_segments(spec):
+    """The 3DS port's native segments, plus every asset segment of the spec it left out (object_spot15_obj,
+    object_syokudai, object_zo, ...: their data stayed big-endian, and the game crashed reading it)."""
     text = open(os.path.join(GAME, "port/src_gen/vrom_map.c")).read()
-    return set(re.findall(r"\{ _(\w+?)SegmentRomStart,", text))
+    segs = set(re.findall(r"\{ _(\w+?)SegmentRomStart,", text))
+    for name in spec:
+        if name.startswith(("object_", "gameplay_")) or name.endswith("_scene") or re.search(r"_room_\d+$", name):
+            segs.add(name)
+    return segs
 
 
 def spec_segments():
@@ -181,7 +187,7 @@ def main():
 
     syms = n64_symbols()
     spec = spec_segments()
-    wanted = native_segments()
+    wanted = native_segments(spec)
     plan, kept = {}, []
     for name in sorted(wanted):
         objs = spec.get(name) or []
