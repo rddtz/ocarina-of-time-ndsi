@@ -94,7 +94,8 @@ GLUE_SRCS := $(wildcard $(ROOT)/dsi/src/game/*.c)
 GLUE_OBJS := $(patsubst $(ROOT)/%.c,$(BUILD)/glue/%.o,$(GLUE_SRCS))
 # the renderer's per-vertex/per-triangle code runs from ITCM (32K, no wait states) in ARM mode:
 # calico's ds9.ld places files named *.itcm.* there
-REND_HOT  := $(addprefix $(REND)/src/,rsp_decode.c rsp_cc.c ge_nds.c rsp_light.c tex_cache.c)
+REND_HOT  := $(addprefix $(REND)/src/,rsp_decode.c rsp_cc.c ge_nds.c rsp_light.c \
+             $(if $(DSI_CONSOLE),,tex_cache.c)) # debug console builds: stats timing takes the room of tex_cache.c
 NDS_OBJS  := $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.o,$(filter-out $(REND_HOT),$(NDS_SRCS))) \
              $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.itcm.o,$(REND_HOT))
 # single-precision soft-float (ARM code in libgcc), called all over the game logic: from ITCM too, as copies of
