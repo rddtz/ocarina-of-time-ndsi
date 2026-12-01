@@ -248,7 +248,7 @@ void ge_nds_init(void) {
         VRAM_E[GE_PAL_A5I3_WHITE / 2 + i] = (u16)RGB15(31, 31, 31);
     }
     vramSetBankE(VRAM_E_TEX_PALETTE);
-    glEnable(GL_TEXTURE_2D | GL_BLEND | GL_ANTIALIAS); /* the N64 anti-aliases most surfaces */
+    glEnable(GL_TEXTURE_2D | GL_BLEND);
     GFX_TEX_FORMAT = 0;
     GFX_PAL_FORMAT = 0;
 }
