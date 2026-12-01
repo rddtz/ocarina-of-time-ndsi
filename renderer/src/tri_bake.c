@@ -6,7 +6,9 @@
  *   texel' = f(texels, shade = 1) / f(texels = 1, shade = 1)      (per channel)
  * and the vertex color stays f(texels = 1, shade), so texel' * vertex = f exactly when f separates into
  * g(texels) * h(shade), which covers the combiners the game uses (the shade-dependent part is a product).
- * One texel only: two (lerp of two textures by a factor) are drawn in two passes by the caller. */
+ * Two texels: a lerp of two textures by a factor is drawn in two passes by the caller; other blended
+ * two-texel combiners (torch flames: a scrolling mask over the flame shape) bake both, TEXEL1 sampled at
+ * its offset from TEXEL0's tile. */
 #include <string.h>
 #include <stdio.h>
 #include "tri_bake.h"
@@ -56,13 +58,30 @@ static uint32_t tlut_content(const TexDesc *d) {
     return h;
 }
 
+/* texel index along one TEXEL1 axis: clamp to the tile, then mirror / wrap by the mask */
+static int tile_axis(int c, int cm, int mask, int n) {
+    if ((cm & G_TX_CLAMP) || !mask) c = c < 0 ? 0 : c >= n ? n - 1 : c;
+    if (mask) {
+        if ((cm & G_TX_MIRROR) && ((c >> mask) & 1)) c = ~c;
+        c &= (1 << mask) - 1;
+    }
+    return c < n ? c : n - 1;
+}
+
 const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     CcInputs in;
     for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i], in.shade[i] = 255;
     in.prim_lod = st->prim_lod;
-    /* two texels: drawn in two passes by the caller, not baked (a blend factor that changes every frame, sky
-     * day/night, would rebake every frame) */
-    if (mask == 3) return 0;
+    /* two texels: lerps are drawn in two passes by the caller, not baked (a blend factor that changes every
+     * frame, sky day/night, would rebake every frame); blended non-lerps (flames) bake here. A first cycle
+     * (TEXEL1 - TEXEL0) * k + TEXEL0 keeps one texture: dust motes, scrolling water rebake every frame */
+    if (mask == 3) {
+        uint32_t w1 = (uint32_t)st->combine;
+        int a = (int)(st->combine >> 52) & 15, b = (int)(w1 >> 28) & 15, d = (int)(w1 >> 15) & 7;
+        if (st->tp_on || opaque || (a + b == G_CCMUX_TEXEL0 + G_CCMUX_TEXEL1 && a != b && d == b) ||
+            cc_two_pass_alpha(st->combine, two, &in) >= 0)
+            return 0;
+    }
     /* almost every state needs no bake: that answer is remembered, the combiner compiled only to bake */
     static CcMemo sNeed[64];
     int known;
@@ -78,6 +97,15 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     TexDesc d0;
     if (rdp_tex_desc(&st->rdp, base, &d0)) return 0;
     if ((uint32_t)d0.width * d0.height > BAKE_MAX_TEXELS) return 0;
+    const RdpTile *t0 = &st->rdp.tile[base], *t1 = &st->rdp.tile[(base + 1) & 7];
+    TexDesc d1 = {0};
+    int ds = 0, dt = 0; /* TEXEL1 texel = TEXEL0 texel + (ds, dt) */
+    if (mask == 3) {
+        if (t0->shifts != t1->shifts || t0->shiftt != t1->shiftt || rdp_tex_desc(&st->rdp, (base + 1) & 7, &d1) ||
+            (uint32_t)d1.width * d1.height > BAKE_MAX_TEXELS)
+            return 0;
+        ds = ((int)t0->uls - (int)t1->uls) >> 2, dt = ((int)t0->ult - (int)t1->ult) >> 2;
+    }
 
     /* everything the texels depend on */
     uint32_t h = 2166136261u;
@@ -91,6 +119,12 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     for (int i = 0; i < 4; i++)
         if ((i < 3 && (need & 1)) || (i == 3 && alpha_in)) h = fnv(h, st->prim[i] | st->env[i] << 8);
     h = fnv(h, st->prim_lod), h = fnv(h, tlut_content(&d0)), h = fnv(h, (uint32_t)opaque);
+    if (mask == 3) { /* the second texture and its scroll */
+        h = fnv(h, (uint32_t)(uintptr_t)d1.addr), h = fnv(h, tlut_content(&d1));
+        h = fnv(h, (uint32_t)d1.width << 16 | d1.height), h = fnv(h, (uint32_t)(d1.fmt << 4 | d1.siz));
+        h = fnv(h, (uint32_t)(d1.cms | d1.cmt << 8 | d1.masks << 16 | d1.maskt << 24));
+        h = fnv(h, (uint32_t)(ds & 0xFFFF) | (uint32_t)dt << 16);
+    }
     TexKey k;
     memset(&k, 0, sizeof k);
     k.addr = d0.addr, k.tlut_hash = h | 1, k.w = d0.width, k.h = d0.height, k.line = d0.line_bytes;
@@ -115,6 +149,9 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
         return 0;
     }
     if (tex_decode_rgba8888(&d0, sRgba0, BAKE_MAX_TEXELS)) return 0;
+    /* two texels: TEXEL1 decoded into sOut, the result written over TEXEL0 */
+    uint8_t *out = mask == 3 ? sRgba0 : sOut;
+    if (mask == 3 && tex_decode_rgba8888(&d1, sOut, BAKE_MAX_TEXELS)) return 0;
     sBudgetUsed += n;
 
     /* per channel: texel' = f(t) * 255 / f(1), as 16.16 reciprocals */
@@ -125,10 +162,15 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
         uint32_t dc = (den >> (c * 8)) & 0xFF;
         rcp[c] = dc ? (255u << 16) / dc + 1 : 0;
     }
-    const uint32_t *s0 = (const uint32_t *)(const void *)sRgba0;
-    uint32_t *o = (uint32_t *)(void *)sOut;
+    const uint32_t *s0 = (const uint32_t *)(const void *)sRgba0, *s1 = (const uint32_t *)(const void *)sOut;
+    uint32_t *o = (uint32_t *)(void *)out;
     for (uint32_t i = 0; i < n; i++) {
-        uint32_t r = cc_run_tex(&prog, white, s0[i], s0[i]), w = 0; /* d0: the one texel read */
+        uint32_t x1 = s0[i]; /* one texel read: d0 is it */
+        if (mask == 3) {
+            int x = (int)(i % d0.width) + ds, y = (int)(i / d0.width) + dt;
+            x1 = s1[tile_axis(y, d1.cmt, d1.maskt, d1.height) * d1.width + tile_axis(x, d1.cms, d1.masks, d1.width)];
+        }
+        uint32_t r = cc_run_tex(&prog, white, s0[i], x1), w = 0;
         for (int c = 0; c < 4; c++) {
             /* f(1) = 0 (a constant at 0 while baking: a particle fading in): the texel as it is, rather than
              * 255, which made glow sprites opaque squares for as long as the bake stayed cached */
@@ -151,9 +193,9 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     uint16_t *pal = 0;
     uint32_t pal_bytes = 0;
     /* packed in place at the staging head (tex_cache_stage(c, 0)), then reserved */
-    if (tex_has_partial_alpha(sOut, (int)n)) {
+    if (tex_has_partial_alpha(out, (int)n)) {
         uint16_t qpal[32];
-        if (tex_quant_a3i5(sOut, d0.width, d0.height, sIdx, qpal)) return 0;
+        if (tex_quant_a3i5(out, d0.width, d0.height, sIdx, qpal)) return 0;
         uint8_t *dst = tex_cache_stage(st->tcache, 0);
         if (!dst || tex_pack_indices(sIdx, d0.width, d0.height, GE_TEX_A3I5, dst,
                                      TEX_STAGE_BYTES - st->tcache->stage_used, &p))
@@ -173,7 +215,7 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
         return t;
     }
     uint8_t *dst = tex_cache_stage(st->tcache, 0);
-    if (!dst || tex_pack(sOut, d0.width, d0.height, GE_TEX_RGB5A1, dst, TEX_STAGE_BYTES - st->tcache->stage_used, &p))
+    if (!dst || tex_pack(out, d0.width, d0.height, GE_TEX_RGB5A1, dst, TEX_STAGE_BYTES - st->tcache->stage_used, &p))
         return 0;
     if (!tex_cache_stage(st->tcache, p.bytes)) return 0;
     const GeTex *t = tex_cache_put(st->tcache, &k, dst, &p, 0, 0, sPrev[slot].tex);
