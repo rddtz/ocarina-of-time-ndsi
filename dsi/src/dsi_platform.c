@@ -92,12 +92,13 @@ void Port3ds_PumpAudioInLoad(void) {}
 
 /* ---- input: N64 pad bits (CONT_*), D-pad as the analog stick for now ---- */
 #ifdef DSI_AUTOKEYS
-/* scripted keys for unattended tests: "frame:keys:frames;..." counted in game frames */
+/* scripted keys for unattended tests: "at:keys:len;..." in VBlanks (60 per second) since boot. Counting
+ * polls instead made presses fall between two game updates when the game ran slower than the polls. */
 static u32 autokeys(void) {
-    static unsigned frame;
+    extern unsigned dsi_vblank_count(void);
+    unsigned frame = dsi_vblank_count();
     const char *p = DSI_AUTOKEYS;
     u32 k = 0;
-    frame++;
     while (*p) {
         unsigned at = 0, len = 0;
         u32 keys = 0;

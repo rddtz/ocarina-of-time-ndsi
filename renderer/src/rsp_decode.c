@@ -404,6 +404,9 @@ static const GeVtx *shaded(RspState *st, uint32_t i) {
     return &r->shaded;
 }
 
+#ifdef RSP_SEG6_COUNT
+unsigned rsp_seg6_vtx, rsp_seg6_tris_frame;
+#endif
 static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     a >>= 1, b >>= 1, c >>= 1; /* F3DEX2 indices are stored doubled */
     if (a >= RSP_VTX_MAX || b >= RSP_VTX_MAX || c >= RSP_VTX_MAX) {
@@ -422,7 +425,9 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         return;
     }
     flush_tex(st); /* before shading: it picks the tile the texture coordinates follow */
+#ifndef RSP_DRAW_MISSING
     if (st->tex_missing) return;
+#endif
     const GeVtx *va = shaded(st, a);
     /* N64: only a blending render mode (FORCE_BL) makes the combiner alpha a transparency; otherwise the
      * surface is opaque, and with G_FOG the shade alpha is the fog factor anyway */
@@ -855,6 +860,9 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
         pc++;
         switch (op) {
             case G_VTX: {
+#ifdef RSP_SEG6_COUNT /* debug: vertex loads from segment 6 (actor objects) this frame */
+                { extern unsigned rsp_seg6_vtx, rsp_seg6_tris_frame; if ((w1 >> 24) == 0x06 || (w1 >> 24) == 0xF6) rsp_seg6_vtx++; }
+#endif
                 PROF_BEGIN();
                 load_vertices(st, w0, w1);
                 PROF_END(st, PROF_VTX);

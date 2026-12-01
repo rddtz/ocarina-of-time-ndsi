@@ -161,6 +161,9 @@ void PortGfx_RunTask(OSTask *task) {
             PortDbgX("  culled", ge_nds_layer_stats[2] / 60);
             memset(ge_nds_layer_stats, 0, sizeof ge_nds_layer_stats);
         }
+#ifdef RSP_SEG6_COUNT
+        { extern unsigned rsp_seg6_vtx; PortDbgX(" seg6 vtx loads/60f", rsp_seg6_vtx); rsp_seg6_vtx = 0; }
+#endif
         PortDbgX(" tex miss", misses);
         {
             extern int gCurrentRegion;
