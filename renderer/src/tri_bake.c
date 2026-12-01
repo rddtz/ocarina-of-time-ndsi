@@ -130,7 +130,9 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     for (uint32_t i = 0; i < n; i++) {
         uint32_t r = cc_run_tex(&prog, white, s0[i], s0[i]), w = 0; /* d0: the one texel read */
         for (int c = 0; c < 4; c++) {
-            uint32_t v = rcp[c] ? (((r >> (c * 8)) & 0xFF) * rcp[c]) >> 16 : 255;
+            /* f(1) = 0 (a constant at 0 while baking: a particle fading in): the texel as it is, rather than
+             * 255, which made glow sprites opaque squares for as long as the bake stayed cached */
+            uint32_t v = rcp[c] ? (((r >> (c * 8)) & 0xFF) * rcp[c]) >> 16 : (s0[i] >> (c * 8)) & 0xFF;
             w |= (v > 255 ? 255 : v) << (c * 8);
         }
         o[i] = w;
