@@ -45,7 +45,31 @@ int cc_prog_needs_bake(const CcProg *p) {
  * then TEXEL1 * X again over it with polygon alpha k and "depth equal", so blending gives the lerp exactly.
  * Checked numerically on the compiled combiner (shade white): f(0,0) = 0, f(1,0) + f(0,1) = f(1,1), linear in
  * between, and one k for r, g, b. Returns the pass-2 alpha 0-31, or -1 when f is not of that form. */
+CcMemo *cc_memo_slot(CcMemo *table, unsigned n, uint64_t combine, int two, const CcInputs *in, int *hit) {
+    uint32_t prim = (uint32_t)in->prim[0] | (uint32_t)in->prim[1] << 8 | (uint32_t)in->prim[2] << 16 |
+                    (uint32_t)in->prim[3] << 24;
+    uint32_t env = (uint32_t)in->env[0] | (uint32_t)in->env[1] << 8 | (uint32_t)in->env[2] << 16 |
+                   (uint32_t)in->env[3] << 24;
+    uint32_t h = (uint32_t)combine * 0x9E3779B1u ^ (uint32_t)(combine >> 32) * 0x85EBCA77u ^ prim * 0xC2B2AE3Du ^
+                 env * 0x27D4EB2Fu ^ (uint32_t)two ^ (uint32_t)in->prim_lod << 1;
+    CcMemo *m = &table[(h ^ h >> 15) & (n - 1)];
+    *hit = m->valid && m->combine == combine && m->prim == prim && m->env == env && m->two == (two != 0) &&
+           m->lod == in->prim_lod;
+    if (!*hit) m->combine = combine, m->prim = prim, m->env = env, m->two = (uint8_t)(two != 0), m->lod = in->prim_lod;
+    return m;
+}
+
+static int two_pass_alpha_eval(uint64_t combine, int two, const CcInputs *in);
+
 int cc_two_pass_alpha(uint64_t combine, int two, const CcInputs *in) {
+    static CcMemo sMemo[32];
+    int hit;
+    CcMemo *m = cc_memo_slot(sMemo, 32, combine, two, in, &hit);
+    if (!hit) m->value = (int16_t)two_pass_alpha_eval(combine, two, in), m->valid = 1;
+    return m->value;
+}
+
+static int two_pass_alpha_eval(uint64_t combine, int two, const CcInputs *in) {
     static CcProg prog;
     cc_compile_tex(combine, two, in, &prog);
     const uint32_t W = 0xFFFFFFFFu, H = 0x80808080u;

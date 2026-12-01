@@ -46,6 +46,15 @@ int cc_color_reads_texel(uint64_t combine, int two_cycle);
 /* p compiled by cc_compile_tex: the texels enter a channel other than as a factor (or two texels meet), so
  * texture * vertex color cannot give the result (tri_bake.c). Bit 0: in the color, bit 1: in the alpha. */
 int cc_prog_needs_bake(const CcProg *p);
+/* Memo of per-state analysis results (cc_analyze.c): the same few combiner + prim/env states come back many times
+ * per frame. Returns the slot for the state; *hit tells whether its value is valid. */
+typedef struct {
+    uint64_t combine;
+    uint32_t prim, env;
+    uint8_t two, lod, valid;
+    int16_t value;
+} CcMemo;
+CcMemo *cc_memo_slot(CcMemo *table, unsigned n, uint64_t combine, int two, const CcInputs *in, int *hit);
 /* cc_analyze.c: lerp(TEXEL0, TEXEL1, k) * X drawn as two passes; pass-2 alpha 0-31, -1: not that form */
 int cc_two_pass_alpha(uint64_t combine, int two, const CcInputs *in);
 

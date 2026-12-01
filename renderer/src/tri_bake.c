@@ -60,12 +60,18 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     CcInputs in;
     for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i], in.shade[i] = 255;
     in.prim_lod = st->prim_lod;
-    static CcProg prog;
-    cc_compile_tex(st->combine, two, &in, &prog);
     /* two texels: drawn in two passes by the caller, not baked (a blend factor that changes every frame, sky
      * day/night, would rebake every frame) */
     if (mask == 3) return 0;
+    /* almost every state needs no bake: that answer is remembered, the combiner compiled only to bake */
+    static CcMemo sNeed[64];
+    int known;
+    CcMemo *nm = cc_memo_slot(sNeed, 64, st->combine, two, &in, &known);
+    if (known && !nm->value) return 0;
+    static CcProg prog;
+    cc_compile_tex(st->combine, two, &in, &prog);
     int need = cc_prog_needs_bake(&prog);
+    nm->value = (int16_t)need, nm->valid = 1;
     if (!need) return 0;
 
     int base = (mask & 1) ? st->tex_tile & 7 : (st->tex_tile + 1) & 7;
