@@ -1,7 +1,7 @@
 #include "rsp_light.h"
 
-static uint32_t isqrt64(uint64_t v) {
-    uint64_t r = 0, bit = (uint64_t)1 << 62;
+static uint32_t isqrt32(uint32_t v) {
+    uint32_t r = 0, bit = 1u << 30;
     while (bit > v) bit >>= 2;
     while (bit) {
         if (v >= r + bit) {
@@ -12,9 +12,12 @@ static uint32_t isqrt64(uint64_t v) {
         }
         bit >>= 2;
     }
-    return (uint32_t)r;
+    return r;
 }
 
+/* Called for every lit matrix: the direction is brought to 15 bits so that its length and the normalization
+ * need 32-bit arithmetic only, one division per light (the ARM9 has no divide instruction; 64-bit divisions
+ * were library calls of hundreds of cycles). Within one unit of Q12 of the exact result. */
 void light_prepare(const RspLights *l, const int32_t mv[16], int32_t coeff[RSP_LIGHTS_MAX][3]) {
     for (int i = 0; i < l->count; i++) {
         const int8_t *d = l->slot[i].dir;
@@ -22,18 +25,28 @@ void light_prepare(const RspLights *l, const int32_t mv[16], int32_t coeff[RSP_L
         for (int j = 0; j < 3; j++) {
             c[j] = (int64_t)d[0] * mv[j * 4 + 0] + (int64_t)d[1] * mv[j * 4 + 1] + (int64_t)d[2] * mv[j * 4 + 2];
         }
-        /* Bring |c| under 2^30 so the squared length fits in int64. */
         int64_t big = 0;
         for (int j = 0; j < 3; j++) {
             int64_t a = c[j] < 0 ? -c[j] : c[j];
             if (a > big) big = a;
         }
-        while (big >= ((int64_t)1 << 30)) {
-            for (int j = 0; j < 3; j++) c[j] >>= 1;
-            big >>= 1;
+        if (!big) {
+            coeff[i][0] = coeff[i][1] = coeff[i][2] = 0;
+            continue;
         }
-        uint32_t len = isqrt64((uint64_t)(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]));
-        for (int j = 0; j < 3; j++) coeff[i][j] = len ? (int32_t)(c[j] * 4096 / (int64_t)len) : 0;
+        int32_t s[3];
+        int sh = 0;
+        while ((big >> sh) >= (1 << 15)) sh++;
+        if (!sh)
+            while (sh > -16 && (big << -sh) < (1 << 14)) sh--; /* small vectors keep 15 bits too */
+        for (int j = 0; j < 3; j++) s[j] = (int32_t)(sh >= 0 ? c[j] >> sh : c[j] * ((int64_t)1 << -sh));
+        uint32_t len = isqrt32((uint32_t)(s[0] * s[0]) + (uint32_t)(s[1] * s[1]) + (uint32_t)(s[2] * s[2]));
+        if (!len) {
+            coeff[i][0] = coeff[i][1] = coeff[i][2] = 0;
+            continue;
+        }
+        int32_t inv = (int32_t)((1u << 28) / len); /* len >= 2^14: inv <= 2^14, s * inv < 2^29 */
+        for (int j = 0; j < 3; j++) coeff[i][j] = (s[j] * inv) >> 16;
     }
 }
 
