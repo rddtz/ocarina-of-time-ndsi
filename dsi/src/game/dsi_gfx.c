@@ -81,19 +81,30 @@ void PortGfx_RunTask(OSTask *task) {
 #ifndef DSI_QUIET /* 1: no stats screen, the bottom screen keeps debug logs */
 #define DSI_QUIET 0
 #endif
+#ifdef DSI_PROF /* PC sampling from game frame DSI_PROF for 600 frames, then the hottest code (dsi/src/dsi_prof.c) */
+    {
+        extern void dsi_prof_start(void), dsi_prof_stop(void), dsi_prof_report(int lines);
+        if (sFrames + 1 == DSI_PROF) dsi_prof_start();
+        if (sFrames + 1 == DSI_PROF + 600) dsi_prof_stop();
+        if (sFrames + 1 > DSI_PROF + 600 && (sFrames + 1) % 60 == 0) dsi_prof_report(20);
+    }
+#endif
     if ((++sFrames % 60) == 1 && !DSI_QUIET && !(DSI_RECT_DUMP && sFrames >= DSI_RECT_DUMP) && sFrames < DSI_MISS_DUMP) {
         unsigned hits, misses, fails;
         gfx_tex_stats(&hits, &misses, &fails);
         static unsigned sLastVbl;
         unsigned vbl = dsi_vblank_count();
+        static unsigned sSumPr[7];
+        unsigned sumVbl = vbl - sLastVbl, sumRender = sRenderTicks / 47 / 60, sumGame = sGameTicks / 47 / 60;
         PortDbgX("gfx frame", sFrames);
-        PortDbgX(" vblanks/60 frames", vbl - sLastVbl); /* 180 = full N64 speed (20 updates/s) */
-        PortDbgX(" render us/frame", sRenderTicks / 47 / 60);
-        PortDbgX(" game us/frame", sGameTicks / 47 / 60);
+        PortDbgX(" vblanks/60 frames", sumVbl); /* 180 = full N64 speed (20 updates/s) */
+        PortDbgX(" render us/frame", sumRender);
+        PortDbgX(" game us/frame", sumGame);
         sRenderTicks = sGameTicks = 0;
         {
             unsigned pr[7]; /* bus cycles over 60 frames -> us per frame: / 33.5 / 60 */
             gfx_prof_take(pr);
+            memcpy(sSumPr, pr, sizeof pr);
             PortDbgX("  vtx us", pr[0] / 2010);
             PortDbgX("  tri us", pr[1] / 2010);
             PortDbgX("  tex us", pr[2] / 2010);
@@ -188,6 +199,20 @@ void PortGfx_RunTask(OSTask *task) {
         }
         { /* last: visible at the bottom of the log */
             extern u32 gDsiAudioUnderruns, gDsiAudioDrops, gDsiAudioCycles;
+            PortDbgX("SUM vblanks/60f", sumVbl);
+            PortDbgX("SUM render us", sumRender);
+            PortDbgX("SUM game us", sumGame);
+#ifdef DSI_SUM_PROF
+            { /* benchmark: VBlanks over game frames 300..900 (60 VBlanks/s) */
+              static unsigned sB0, sB1;
+              if (sFrames >= 300 && !sB0) sB0 = vbl;
+              if (sFrames >= 900 && !sB1) sB1 = vbl;
+              PortDbgX("BENCH vbl 300-900", sB1 ? sB1 - sB0 : 0); }
+#endif
+#ifdef DSI_SUM_PROF
+            { static const char *nm[7] = { "SUM vtx", "SUM tri", "SUM tex", "SUM mtx", "SUM list", "SUM shade", "SUM ge" };
+              int i; for (i = 0; i < 7; i++) PortDbgX(nm[i], sSumPr[i] / 2010); }
+#endif
             PortDbgX(" audio us/frame", gDsiAudioCycles / 2010);
             PortDbgX(" audio underruns", gDsiAudioUnderruns);
             PortDbgX(" audio drops", gDsiAudioDrops);
