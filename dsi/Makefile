@@ -150,8 +150,12 @@ $(BUILD)/arm7.o: $(ROOT)/dsi/arm7/main.c
 $(ARM7_ELF): $(BUILD)/arm7.o
 	$(CC) -march=armv4t -mthumb -mcpu=arm7tdmi -specs=$(DEVKITPRO)/calico/share/ds7.specs $< -L$(DEVKITPRO)/calico/lib -lcalico_ds7 -o $@
 
-$(TARGET).nds: $(TARGET).elf $(ARM7_ELF) $(NITRO)/oot/oot_dsi.vrom
-	ndstool -c $@ -9 $< -7 $(ARM7_ELF) -d $(NITRO)
+# menu icon: Navi from the 3DS port (game/port/icon.png), 32x32 16 colors (tools/mkicon.py)
+ICON := $(ROOT)/dsi/icon.bmp
+$(ICON): $(GAME)/port/icon.png $(ROOT)/tools/mkicon.py
+	python3 -I $(ROOT)/tools/mkicon.py $< $@
+$(TARGET).nds: $(TARGET).elf $(ARM7_ELF) $(NITRO)/oot/oot_dsi.vrom $(ICON)
+	ndstool -c $@ -9 $< -7 $(ARM7_ELF) -d $(NITRO) -b $(ICON) "Ocarina of Time;DSi port;rddtz"
 
 clean:
 	rm -rf $(BUILD) $(TARGET).elf $(TARGET).nds
