@@ -185,4 +185,10 @@ void gfx_counts_take(unsigned out[3]) {
 /* the game rewrote memory that may hold textures (DMA into reused buffers: font glyphs, labels) */
 void gfx_nds_invalidate_range(const void *start, uint32_t size) {
     tex_cache_invalidate_range(&sTex, start, size);
+    rdp_tlut_invalidate_range(start, size);
+}
+
+/* the per-frame graphics pool: palettes built there change at the same address */
+void gfx_nds_set_volatile_range(const void *start, unsigned size) {
+    rdp_tlut_set_volatile_range(start, size);
 }

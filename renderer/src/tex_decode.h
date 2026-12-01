@@ -12,6 +12,7 @@ typedef struct {
     const uint16_t *tlut;   /* CI only: first entry of the palette in use (rgba5551, host order) */
     uint8_t cms, cmt, masks, maskt;
     uint32_t tlut_gen;      /* changes whenever the palette contents may have; 0 = unknown */
+    uint32_t tlut_hash;     /* FNV-1a of the palette in use (16 or 256 entries); 0 = unknown */
     uint8_t opaque;         /* the render mode ignores texel alpha: load it with alpha 255 (tex_cache) */
     uint8_t alpha_cut;      /* texel alpha only cuts out (alpha compare, coverage x alpha), no blending: 1 bit */
     uint8_t alpha_only;     /* the combiner's color reads no texel: load the texels white */

@@ -19,5 +19,7 @@ void gfx_tex_fail_detail(unsigned *decode, unsigned *pack, unsigned *vram);
 /* the frame being built is captured; rects textured from [dst, dst + bytes) show the capture afterwards */
 void gfx_capture_request(const void *dst, unsigned bytes);
 void gfx_tex_stats(unsigned *hits, unsigned *misses, unsigned *fails); /* totals since gfx_init */
+/* palettes loaded from [start, start + size) may change in place (the per-frame graphics pool) */
+void gfx_nds_set_volatile_range(const void *start, unsigned size);
 
 #endif

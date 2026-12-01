@@ -61,6 +61,26 @@ void rdp_load_tile(RdpTex *t, uint32_t w0, uint32_t w1) {
     l->line_bytes = (uint16_t)full_line;
 }
 
+/* Palette hash per LOADTLUT source: asset palettes never change in place (DMA rewrites drop their entries),
+ * so the hash of what a (source, count, destination) loads is computed once. Direct-mapped. */
+#define TLUT_MEMO 64
+static struct {
+    const uint8_t *src;
+    uint16_t count, dest;
+    uint32_t hash;
+} sTlutMemo[TLUT_MEMO];
+static const uint8_t *sVolLo, *sVolHi;
+
+void rdp_tlut_invalidate_range(const void *start, uint32_t size) {
+    const uint8_t *lo = (const uint8_t *)start, *hi = lo + size;
+    for (int i = 0; i < TLUT_MEMO; i++)
+        if (sTlutMemo[i].src >= lo && sTlutMemo[i].src < hi) sTlutMemo[i].src = 0;
+}
+
+void rdp_tlut_set_volatile_range(const void *start, uint32_t size) {
+    sVolLo = (const uint8_t *)start, sVolHi = sVolLo + size;
+}
+
 void rdp_load_tlut(RdpTex *t, uint32_t w0, uint32_t w1) {
     (void)w0;
     const RdpTile *d = &t->tile[F(w1, 24, 3)];
@@ -76,6 +96,24 @@ void rdp_load_tlut(RdpTex *t, uint32_t w0, uint32_t w1) {
         for (uint32_t i = 0; i < count; i++) t->tlut[dest + i] = (uint16_t)((tex_byte(s + i * 2) << 8) | tex_byte(s + i * 2 + 1));
     }
     if (++t->tlut_gen == 0) t->tlut_gen = 1;
+
+    /* hash of the loaded entries, as tex_cache would compute it over them */
+    uint32_t h;
+    unsigned m = (((uintptr_t)s >> 3) ^ (dest >> 4)) & (TLUT_MEMO - 1);
+    if (sTlutMemo[m].src == s && sTlutMemo[m].count == count && sTlutMemo[m].dest == dest) {
+        h = sTlutMemo[m].hash;
+    } else {
+        h = 2166136261u;
+        for (uint32_t i = 0; i < count; i++) h = (h ^ t->tlut[dest + i]) * 16777619u;
+        if (s < sVolLo || s >= sVolHi)
+            sTlutMemo[m].src = s, sTlutMemo[m].count = (uint16_t)count, sTlutMemo[m].dest = (uint16_t)dest,
+            sTlutMemo[m].hash = h;
+    }
+    /* records of earlier loads this one overwrites (partly) are dropped */
+    for (uint32_t i = 0; i < 16; i++)
+        if (t->tlut_load[i].count && i * 16 < dest + count && dest < i * 16 + t->tlut_load[i].count)
+            t->tlut_load[i].count = 0;
+    if (!(dest & 15)) t->tlut_load[dest >> 4].count = (uint16_t)count, t->tlut_load[dest >> 4].hash = h;
 }
 
 int rdp_tex_desc(const RdpTex *t, int tile, TexDesc *out) {
@@ -102,6 +140,11 @@ int rdp_tex_desc(const RdpTex *t, int tile, TexDesc *out) {
     if (!out->line_bytes) out->line_bytes = (uint16_t)((w << siz_shift(d->siz)) >> (d->siz == G_IM_SIZ_4b));
     out->tlut = d->fmt != G_IM_FMT_CI ? 0 : d->siz == G_IM_SIZ_4b ? &t->tlut[(d->palette & 15) * 16] : t->tlut;
     out->tlut_gen = t->tlut_gen;
+    out->tlut_hash = 0;
+    if (out->tlut) { /* the palette in use is exactly one LOADTLUT: its hash is known */
+        uint32_t p0 = (uint32_t)(out->tlut - t->tlut), n = d->siz == G_IM_SIZ_4b ? 16 : 256;
+        if (t->tlut_load[p0 >> 4].count == n) out->tlut_hash = t->tlut_load[p0 >> 4].hash;
+    }
     out->cms = d->cms;
     out->cmt = d->cmt;
     out->masks = d->masks;

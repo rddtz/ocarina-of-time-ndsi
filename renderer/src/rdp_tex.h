@@ -23,6 +23,10 @@ typedef struct {
     RdpLoaded loaded[2]; /* slot = tile.tmem != 0, as gfx_pc.c */
     uint16_t tlut[256];  /* host order */
     uint32_t tlut_gen;   /* bumps on every LOADTLUT */
+    struct {
+        uint16_t count; /* 0: none */
+        uint32_t hash;
+    } tlut_load[16]; /* the LOADTLUT that starts at palette slice i, while no later load overlaps it */
 } RdpTex;
 
 void rdp_set_timg(RdpTex *t, uint32_t w0, const void *addr);
@@ -31,6 +35,11 @@ void rdp_set_tile_size(RdpTex *t, uint32_t w0, uint32_t w1);
 void rdp_load_block(RdpTex *t, uint32_t w0, uint32_t w1);
 void rdp_load_tile(RdpTex *t, uint32_t w0, uint32_t w1);
 void rdp_load_tlut(RdpTex *t, uint32_t w0, uint32_t w1);
+/* LOADTLUT sources rewritten in [start, start + size) (DMA): their remembered palette hashes are dropped */
+void rdp_tlut_invalidate_range(const void *start, uint32_t size);
+/* palettes loaded from [start, start + size) change while their address stays (the per-frame graphics
+ * pool): never remembered */
+void rdp_tlut_set_volatile_range(const void *start, uint32_t size);
 
 /* Texture the given tile samples. 0 ok, -1 nothing loaded or too big. */
 int rdp_tex_desc(const RdpTex *t, int tile, TexDesc *out);

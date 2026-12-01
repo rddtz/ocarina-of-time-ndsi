@@ -4,6 +4,7 @@
 #include "ultra64.h"
 #include "save.h"
 #include "gfx_nds.h"
+#include "buffers.h"
 
 extern void PortDbgX(const char *label, unsigned val);
 extern void PortDbg(const char *s);
@@ -24,6 +25,7 @@ void PortGfx_RunTask(OSTask *task) {
     static unsigned sFrames;
     if (!sInit) {
         gfx_init();
+        gfx_nds_set_volatile_range(gGfxPools, sizeof(gGfxPools));
         dsi_pace_init();
         sInit = 1;
     }

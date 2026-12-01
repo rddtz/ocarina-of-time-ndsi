@@ -38,6 +38,7 @@ void tex_cache_set_limit(TexCache *c, uint32_t bytes) {
 
 static uint32_t tlut_hash(TexCache *c, const TexDesc *d) {
     if (d->fmt != G_IM_FMT_CI || !d->tlut) return 0;
+    if (d->tlut_hash) return d->tlut_hash | 1; /* known from its LOADTLUT (rdp_tex.c) */
     uint32_t n = d->siz == G_IM_SIZ_4b ? 16 : 256;
     /* hashing 256 entries per lookup is costly: remember it per palette slice until the next LOADTLUT */
     unsigned m = ((uintptr_t)d->tlut >> 5) & 15;

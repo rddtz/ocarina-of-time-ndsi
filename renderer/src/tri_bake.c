@@ -53,6 +53,7 @@ static uint32_t fnv(uint32_t h, uint32_t v) {
 
 static uint32_t tlut_content(const TexDesc *d) {
     if (d->fmt != G_IM_FMT_CI || !d->tlut) return 0;
+    if (d->tlut_hash) return d->tlut_hash; /* known from its LOADTLUT (rdp_tex.c) */
     uint32_t h = 2166136261u, n = d->siz == G_IM_SIZ_4b ? 16 : 256;
     for (uint32_t i = 0; i < n; i++) h = fnv(h, d->tlut[i]);
     return h;
@@ -87,11 +88,15 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     int known;
     CcMemo *nm = cc_memo_slot(sNeed, 64, st->combine, two, &in, &known);
     if (known && !nm->value) return 0;
+    /* a known bake is compiled only when the cache misses (the bake is usually cached already) */
     static CcProg prog;
-    cc_compile_tex(st->combine, two, &in, &prog);
-    int need = cc_prog_needs_bake(&prog);
-    nm->value = (int16_t)need, nm->valid = 1;
-    if (!need) return 0;
+    int need = nm->value;
+    if (!known) {
+        cc_compile_tex(st->combine, two, &in, &prog);
+        need = cc_prog_needs_bake(&prog);
+        nm->value = (int16_t)need, nm->valid = 1;
+        if (!need) return 0;
+    }
 
     int base = (mask & 1) ? st->tex_tile & 7 : (st->tex_tile + 1) & 7;
     TexDesc d0;
@@ -132,6 +137,7 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     k.cms = d0.cms, k.cmt = d0.cmt, k.masks = d0.masks, k.maskt = d0.maskt;
     const GeTex *hit = tex_cache_find(st->tcache, &k);
     if (hit) return hit;
+    if (known) cc_compile_tex(st->combine, two, &in, &prog);
 
     uint32_t n = (uint32_t)d0.width * d0.height;
     if (sLog > 0 && dsi_print) {
