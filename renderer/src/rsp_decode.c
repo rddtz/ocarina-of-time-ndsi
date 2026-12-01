@@ -165,9 +165,9 @@ static void flush_poly(RspState *st, int alpha31, int fog) {
 #define DEPTH_2D_STEP 0x200 /* W >= 2^20 keeps 16 bits: steps of 256 */
 #define DEPTH_2D_LAYERS 0x7F00
 static int32_t next_layer(RspState *st) {
-    if (!st->zseen) {
+    if (!st->zseen || st->in_sky) {
         int k = st->sky_layer;
-        if (st->zseen_prev) {
+        if (st->zseen_prev || st->in_sky) {
             if (k < DEPTH_FAR_LAYERS - 1) st->sky_layer++;
             return DEPTH_FAR_TOP - k * DEPTH_FAR_STEP;
         }
@@ -188,7 +188,9 @@ static void flush_depth(RspState *st) {
     int mode = GE_DEPTH_GAME;
     int32_t d = 0;
     if (noz) {
-        mode = st->zseen_prev && !st->zseen ? GE_DEPTH_FAR : GE_DEPTH_FLAT;
+        /* a skybox is always behind the world, also when drawn after it: the pre-rendered rooms' skyboxes (houses,
+         * shops in cutscenes) come after the room geometry (z_play.c), which only fills the N64 z-buffer */
+        mode = st->in_sky || (st->zseen_prev && !st->zseen) ? GE_DEPTH_FAR : GE_DEPTH_FLAT;
         d = next_layer(st);
     } else {
         st->zseen = 1;
@@ -848,7 +850,7 @@ static int ignored(uint8_t op) {
 
 int rsp_run(RspState *st, const Gfx *dl) {
     st->zseen_prev = st->zseen; /* one run per frame */
-    st->bg_prev = st->bg_now, st->bg_now = 0, st->in_room = 0;
+    st->bg_prev = st->bg_now, st->bg_now = 0, st->in_room = 0, st->in_sky = 0;
     st->zseen = 0, st->sky_layer = 0, st->ovl_layer = 0;
     st->fog_sent = 0;
     PROF_BEGIN();
@@ -941,6 +943,11 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
                 break;
             case G_NOOP:
                 if ((w1 & 0xFFFFFFFEu) == 0x3D5E5200u) st->in_room = !(w1 & 1);
+                if ((w1 & 0xFFFFFF00u) == 0x3D5E3D00u) {
+                    st->in_sky = (w1 & 0xFF) == 1 || (w1 & 0xFF) == 2;
+                    /* a pre-rendered room's skybox paints over the room geometry, like a background image */
+                    if ((w1 & 0xFF) == 2) st->bg_now = 1;
+                }
                 break;
             case G_ENDDL:
                 if (depth == 0) return RSP_OK;
