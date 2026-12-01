@@ -195,13 +195,20 @@ void PortGfx_RunTask(OSTask *task) {
                 PortDbgX(" audio peak", gDsiAudioPeak);
                 gDsiAudioPeak = 0;
             }
-#ifdef DSI_AUDIO_PROF /* microcode time per op (3DS ticks, 268 MHz) over 60 frames, the 5 largest */
+#ifdef DSI_AUDIO_PROF /* microcode time per op (3DS ticks, 268 MHz) over 60 frames, the 8 largest */
             {
                 extern int gPortPerfStagesOn;
                 extern u64 gPortPerfAudOpTicks[32];
+                extern u32 gDsiAudioSamples;
                 int n, i;
+                PortDbgX(" audio samples/frame", gDsiAudioSamples / 60); /* normalizes the costs below */
+                {
+                    extern unsigned dsi_stack_free(void);
+                    PortDbgX(" dtcm stack free", dsi_stack_free());
+                }
+                gDsiAudioSamples = 0;
                 gPortPerfStagesOn = 1;
-                for (n = 0; n < 5; n++) {
+                for (n = 0; n < 8; n++) {
                     int best = 0;
                     for (i = 1; i < 32; i++)
                         if (gPortPerfAudOpTicks[i] > gPortPerfAudOpTicks[best]) best = i;
