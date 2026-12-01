@@ -34,6 +34,9 @@ GAME_CFLAGS := $(ARCH) -std=gnu90 -O2 -fno-strict-aliasing -funsigned-char -fno-
 # The audio tables are a header followed by its entries (NO_REORDER, read as one array): with -fdata-sections the
 # linker placed them apart and the game read neighbouring data as soundfont sizes (no music or sound effects).
 $(BUILD)/game/src/audio/tables/%.o: GAME_CFLAGS += -fno-data-sections
+# The audio microcode (mixer: ADPCM, filters, resampling, envelopes) runs on the ARM9 every audio update: ARM
+# mode, where 32x32->64 multiplies are single instructions (Thumb calls a helper for each).
+$(BUILD)/game/port/src/audio_microcode.o: GAME_CFLAGS += -marm -O3
 # GAME_EXTRA: test hooks of the 3DS fork, e.g. GAME_EXTRA=-DPORT_DEBUG_BOOT (straight into gameplay);
 # rebuild the touched file after changing it (rm dsi/build/game/src/overlays/gamestates/ovl_opening/*)
 
