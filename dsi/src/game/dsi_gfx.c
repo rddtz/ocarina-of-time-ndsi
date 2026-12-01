@@ -108,13 +108,6 @@ void PortGfx_RunTask(OSTask *task) {
                 PortDbgX("  cc compiles/frame", n[2] / 60);
             }
         }
-        {
-            extern u32 gDsiAudioUnderruns, gDsiAudioDrops, gDsiAudioCycles;
-            PortDbgX(" audio us/frame", gDsiAudioCycles / 2010);
-            PortDbgX(" audio underruns", gDsiAudioUnderruns);
-            PortDbgX(" audio drops", gDsiAudioDrops);
-            gDsiAudioCycles = 0;
-        }
         sLastVbl = vbl;
         PortDbgX(" tris", gfx_tri_count());
         {
@@ -186,6 +179,18 @@ void PortGfx_RunTask(OSTask *task) {
         {
             extern unsigned gDsiJpegMs;
             PortDbgX(" last jpeg ms", gDsiJpegMs);
+        }
+        { /* last: visible at the bottom of the log */
+            extern u32 gDsiAudioUnderruns, gDsiAudioDrops, gDsiAudioCycles;
+            PortDbgX(" audio us/frame", gDsiAudioCycles / 2010);
+            PortDbgX(" audio underruns", gDsiAudioUnderruns);
+            PortDbgX(" audio drops", gDsiAudioDrops);
+            {
+                extern u32 gDsiAudioPeak;
+                PortDbgX(" audio peak", gDsiAudioPeak);
+                gDsiAudioPeak = 0;
+            }
+            gDsiAudioCycles = 0;
         }
     }
 }

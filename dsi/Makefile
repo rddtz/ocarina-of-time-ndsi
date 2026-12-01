@@ -31,6 +31,9 @@ GAME_INC  := -nostdinc -isystem $(GCC_INC) -I$(GAME)/port/include -I$(GAME)/port
 GAME_CFLAGS := $(ARCH) -std=gnu90 -O2 -fno-strict-aliasing -funsigned-char -fno-toplevel-reorder \
                -Wno-implicit-function-declaration -Wno-builtin-declaration-mismatch -Wno-multichar \
                -ffunction-sections -fdata-sections $(GAME_DEFS) $(GAME_INC) $(GAME_EXTRA)
+# The audio tables are a header followed by its entries (NO_REORDER, read as one array): with -fdata-sections the
+# linker placed them apart and the game read neighbouring data as soundfont sizes (no music or sound effects).
+$(BUILD)/game/src/audio/tables/%.o: GAME_CFLAGS += -fno-data-sections
 # GAME_EXTRA: test hooks of the 3DS fork, e.g. GAME_EXTRA=-DPORT_DEBUG_BOOT (straight into gameplay);
 # rebuild the touched file after changing it (rm dsi/build/game/src/overlays/gamestates/ovl_opening/*)
 

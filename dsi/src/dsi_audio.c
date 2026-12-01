@@ -19,6 +19,7 @@ static u64 sStartTick;
 static u32 sWritten; /* samples written since start (absolute) */
 static int sStarted;
 u32 gDsiAudioUnderruns, gDsiAudioDrops, gDsiAudioCycles;
+u32 gDsiAudioPeak; /* debug: largest |sample| submitted since the last stats line */
 
 /* 3DS pump bookkeeping that Port3ds_PumpAudio (ultra_shims.c) reads and writes */
 volatile unsigned char gPortProf;
@@ -76,6 +77,8 @@ void Port3ds_AudioSubmitAi(const s16 *stereo, int nframes) {
     }
     for (int i = 0; i < nframes; i++) {
         u32 w = (sWritten + (u32)i) & (RING - 1);
+        u32 m = (u32)abs(stereo[2 * i]);
+        if (m > gDsiAudioPeak) gDsiAudioPeak = m;
         sRing[0][w] = stereo[2 * i];
         sRing[1][w] = stereo[2 * i + 1];
     }
