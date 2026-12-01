@@ -103,3 +103,18 @@ void fog_build(int16_t fm, int16_t fo, const uint8_t color[4], const int32_t pro
     s_key = m;
     s_valid = 1;
 }
+
+#ifdef RSP_PICK_X
+/* debug probe: the N64 fog alpha at 15-bit depth d, and the alpha the DS table built by fog_build gives there */
+void fog_debug(int16_t fm, int16_t fo, const uint8_t color[4], const int32_t proj[16], int32_t d, int *n64, int *ds) {
+    FogMap m;
+    GeFog f;
+    fog_map(proj, &m);
+    m.fm = fm, m.fo = fo;
+    *n64 = fog_alpha(&m, d);
+    fog_build(fm, fo, color, proj, &f);
+    int32_t step = 0x400 >> f.shift, i = d <= f.offset ? -1 : (d - f.offset) / step;
+    /* DS: below the offset table[0]; entry i at offset + (i + 1) * step, linear in between */
+    *ds = i < 0 ? f.table[0] * 2 : i >= 31 ? f.table[31] * 2 : f.table[i] * 2;
+}
+#endif

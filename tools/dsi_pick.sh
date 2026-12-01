@@ -5,13 +5,13 @@
 cd "$(dirname "$0")/.."
 S=${PICK_OUT:-/tmp/oot-ndsi-pick}; mkdir -p $S
 rm -f dsi/build/game/src/overlays/gamestates/ovl_opening/*.o; touch renderer/src/*.c dsi/src/*.c
-gtimeout 900 make -C dsi -j10 DSI_CONSOLE=1 GAME_EXTRA="-DPORT_DEBUG_BOOT -DDSI_QUIET=1 $7" NDS_EXTRA="-DRSP_PICK_X=$2 -DRSP_PICK_Y=$3" 2>&1 | grep -iE "error|overflow"
+gtimeout 900 make -C dsi -j10 DSI_CONSOLE=1 DSI_KEYS="$PICK_KEYS" GAME_EXTRA="${PICK_BOOT--DPORT_DEBUG_BOOT} -DDSI_QUIET=1 $7" NDS_EXTRA="-DRSP_PICK_X=$2 -DRSP_PICK_Y=$3 $PICK_EXTRA" 2>&1 | grep -iE "error|overflow"
 pkill -9 -f MacOS/melonDS; sleep 1; rm -f $S/$1_*.png
 /Applications/melonDS.app/Contents/MacOS/melonDS dsi/oot.nds >/dev/null 2>&1 &
 sleep $4
 i=0; while [ $i -lt $5 ]; do i=$((i+1)); ID=$(dsi/build/melon_winid); screencapture -x -o -l $ID $S/$1_$i.png; sleep $6; done
 pkill -9 -f MacOS/melonDS
-python3 - "$S" "$1" "$5" "$2" "$3" <<'P'
+${PICK_PY:-python3} - "$S" "$1" "$5" "$2" "$3" <<'P'
 import sys
 from PIL import Image, ImageDraw
 S,tag,n,px,py=sys.argv[1],sys.argv[2],int(sys.argv[3]),int(sys.argv[4]),int(sys.argv[5])

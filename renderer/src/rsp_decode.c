@@ -247,13 +247,20 @@ static int texel_alpha_used(const RspState *st) {
     return (l & 3) || (l & CVG_X_ALPHA) || blend_uses_alpha(st);
 }
 
+/* how a texture for this render mode treats texel alpha (TexDesc opaque, alpha_cut, alpha_only) */
+static void tex_alpha_mode(const RspState *st, TexDesc *d) {
+    d->opaque = !texel_alpha_used(st);
+    d->alpha_cut = !d->opaque && !blend_uses_alpha(st);
+    d->alpha_only = !cc_color_reads_texel(st->combine, two_cycle(st));
+}
+
 static void bind_tile(RspState *st, int tile, int want) {
     const GeTex *t = 0;
     st->tex_missing = 0;
     if (want) {
         TexDesc d;
         if (!rdp_tex_desc(&st->rdp, tile, &d)) {
-            d.opaque = !texel_alpha_used(st);
+            tex_alpha_mode(st, &d);
             t = tex_cache_get(st->tcache, &d);
             /* not loaded (staging or VRAM full this frame): the triangles wait for it rather than show
              * untextured (shadows as solid black) */
@@ -339,12 +346,12 @@ static void flush_tex(RspState *st) {
             TexDesc d;
             int t1 = (st->tex_tile + 1) & 7;
             st->tp_tex1 = 0;
-            if (!rdp_tex_desc(&st->rdp, t1, &d)) d.opaque = !texel_alpha_used(st), st->tp_tex1 = tex_cache_get(st->tcache, &d);
+            if (!rdp_tex_desc(&st->rdp, t1, &d)) tex_alpha_mode(st, &d), st->tp_tex1 = tex_cache_get(st->tcache, &d);
             if (!st->tp_tex1) st->tp_on = 3;
         }
     }
     st->draw_tile = (uint8_t)draw_tile(st, mask);
-    const GeTex *baked = mask && cycle_type(st) != G_CYC_COPY ? tri_bake(st, two, mask, !texel_alpha_used(st)) : 0;
+    const GeTex *baked = mask && cycle_type(st) != G_CYC_COPY ? tri_bake(st, two, mask, !texel_alpha_used(st) ? 1 : !blend_uses_alpha(st) ? 2 : 0) : 0;
     st->tex_baked = baked != 0;
     if (baked) {
         st->draw_tile = (uint8_t)((mask & 1) ? st->tex_tile & 7 : (st->tex_tile + 1) & 7);
@@ -460,6 +467,9 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
 #ifndef RSP_PICK_EVERY
 #define RSP_PICK_EVERY 64
 #endif
+#ifndef RSP_PICK_MAX
+#define RSP_PICK_MAX 5
+#endif
     {
         extern int ge_nds_pick(const GeVtx *a, const GeVtx *b, const GeVtx *c, int px, int py, int32_t *w);
         extern void dsi_print(const char *s);
@@ -479,7 +489,7 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
                          st->fog_color[2], st->fog_color[3], st->fog_fm, st->fog_fo);
                 dsi_print(h);
             }
-            if (sHits <= 5) {
+            if (sHits <= RSP_PICK_MAX) {
                 char b[64];
                 TexDesc d;
                 uint32_t sig = 0;
@@ -492,6 +502,15 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
                 snprintf(b, sizeof b, " g%06lx d%d a%d tp%d bk%d w%ld", (unsigned long)st->geometry_mode & 0xFFFFFF,
                          st->depth_mode_sent, alpha31, st->tp_on, st->tex_baked, (long)(w >> 12));
                 dsi_print(b);
+                {
+                    extern void fog_debug(int16_t fm, int16_t fo, const uint8_t color[4], const int32_t proj[16],
+                                          int32_t d, int *n64, int *ds);
+                    int fn, fd;
+                    fog_debug(st->fog_fm, st->fog_fo, st->fog_color, st->proj, w >> 9, &fn, &fd);
+                    snprintf(b, sizeof b, " fog%d dep%ld n64 %d ds %d", fog_poly_wants(st->geometry_mode, st->other_l),
+                             (long)(w >> 9), fn, fd);
+                    dsi_print(b);
+                }
                 snprintf(b, sizeof b, " t%d f%d%d %dx%d %08lx s%d,%d", st->draw_tile, ok ? d.fmt : 9, ok ? d.siz : 9,
                          ok ? d.width : 0, ok ? d.height : 0, (unsigned long)sig, st->rdp.tile[st->draw_tile].shifts,
                          st->rdp.tile[st->draw_tile].shiftt);
@@ -500,6 +519,23 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
                          va->b, vb->r, vb->g, vb->b, vc->r, vc->g, vc->b, st->prim[0], st->prim[1], st->prim[2],
                          st->prim[3]);
                 dsi_print(b);
+#ifdef RSP_PICK_LIGHTS
+                {
+                    const RspLights *L = &st->lights;
+                    const RspVtx *r = &st->vtx[a];
+                    snprintf(b, sizeof b, " n%d,%d,%d sh%02x%02x%02x L%d am%02x%02x%02x", r->nx, r->ny, r->nz, r->v.r,
+                             r->v.g, r->v.b, L->count, L->slot[L->count].col[0], L->slot[L->count].col[1],
+                             L->slot[L->count].col[2]);
+                    dsi_print(b);
+                    for (int i = 0; i < L->count && i < 2; i++) {
+                        snprintf(b, sizeof b, "  l%d %02x%02x%02x d%d,%d,%d k%ld,%ld,%ld", i, L->slot[i].col[0],
+                                 L->slot[i].col[1], L->slot[i].col[2], L->slot[i].dir[0], L->slot[i].dir[1],
+                                 L->slot[i].dir[2], (long)st->light_coeff[i][0], (long)st->light_coeff[i][1],
+                                 (long)st->light_coeff[i][2]);
+                        dsi_print(b);
+                    }
+                }
+#endif
             }
         }
     }

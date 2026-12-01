@@ -18,7 +18,7 @@ typedef struct {
     uint32_t tlut_hash;
     uint16_t w, h, line;
     uint8_t fmt, siz, cms, cmt, masks, maskt;
-    uint8_t opaque;
+    uint8_t opaque, alpha_cut, alpha_only;
 } TexKey;
 
 typedef struct {

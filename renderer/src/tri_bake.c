@@ -136,7 +136,8 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
             w |= (v > 255 ? 255 : v) << (c * 8);
         }
         o[i] = w;
-        if (opaque) o[i] |= 0xFF000000u;
+        if (opaque == 1) o[i] |= 0xFF000000u;
+        else if (opaque == 2) o[i] = (o[i] & 0x00FFFFFFu) | ((o[i] >> 31) ? 0xFF000000u : 0); /* cutout */
     }
 
     int slot = 0;

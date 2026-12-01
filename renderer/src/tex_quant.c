@@ -4,6 +4,8 @@
 #include <string.h>
 #include "tex_quant.h"
 #include "tex_decode.h"
+#include "tex_pack.h"
+#include "n64_gbi.h"
 
 static const uint8_t *sRgba;
 static int sCh;
@@ -121,4 +123,86 @@ void tex_quant_bgr555_pal256(const uint16_t *src, int n, uint8_t *out, uint16_t 
         uint32_t m = cnt[p] ? cnt[p] : 1;
         pal[p] = (uint16_t)((sum[p][0] / m) | (sum[p][1] / m) << 5 | (sum[p][2] / m) << 10);
     }
+}
+
+/* Exact palette: every texel's BGR555 color, the texels with alpha < 128 all on index 0 (*c0t = 1: color 0
+ * transparent). -1 when there are more than max colors (the caller takes another format). */
+int tex_exact_pal(const uint8_t *rgba, int n, int max, uint8_t *idx, uint16_t *pal, int *c0t) {
+    int count = 0, transparent = 0;
+    for (int i = 0; i < n; i++) transparent |= rgba[i * 4 + 3] < 128;
+    if (transparent) pal[count++] = 0;
+    int last = -1, last_i = 0;
+    for (int i = 0; i < n; i++) {
+        const uint8_t *s = rgba + i * 4;
+        if (s[3] < 128) {
+            idx[i] = 0;
+            continue;
+        }
+        int c = (s[0] >> 3) | (s[1] >> 3) << 5 | (s[2] >> 3) << 10;
+        if (c == last) { /* runs of one color are common */
+            idx[i] = (uint8_t)last_i;
+            continue;
+        }
+        int k = transparent;
+        while (k < count && pal[k] != c) k++;
+        if (k == count) {
+            if (count == max) return -1;
+            pal[count++] = (uint16_t)c;
+        }
+        idx[i] = (uint8_t)k, last = c, last_i = k;
+    }
+    for (int k = count; k < max; k++) pal[k] = 0;
+    *c0t = transparent;
+    return 0;
+}
+
+/* Gray textures (I8, IA8, IA16 seen opaque or cut out): index = gray level in one fixed 256-gray ramp, shared by
+ * every such texture; index 0 transparent when some texel is (gray 0 then uses index 1, the same black).
+ * -1 when a visible texel is not gray. */
+int tex_gray_pal(const uint8_t *rgba, int n, uint8_t *idx, uint16_t pal[256], int *c0t) {
+    int transparent = 0;
+    for (int i = 0; i < n; i++) {
+        const uint8_t *s = rgba + i * 4;
+        if (s[3] < 128) {
+            transparent = 1;
+            continue;
+        }
+        if (s[0] != s[1] || s[0] != s[2]) return -1;
+    }
+    for (int i = 0; i < n; i++) {
+        const uint8_t *s = rgba + i * 4;
+        idx[i] = s[3] < 128 ? 0 : s[0] ? s[0] : (uint8_t)transparent;
+    }
+    for (int k = 0; k < 256; k++) {
+        int v = k >> 3;
+        pal[k] = (uint16_t)(v | v << 5 | v << 10);
+    }
+    *c0t = transparent;
+    return 0;
+}
+
+/* One chooser for every direct-color texture. The draw's alpha mode first: ignored (opaque), a 1-bit cutout
+ * (alpha compare, TEX_EDGE coverage), or blending; alpha_only loads the texels white. Without partial alpha the
+ * colors load exactly: up to 16 in a 16-color palette (as small as an N64 I4/CI4), only grays in the 256-gray
+ * ramp, else RGB5A1. Only blended partial alpha takes the reduced formats (A3I5: 32 colors, A5I3: 8 grays).
+ * rgba is adjusted in place; *ncol: palette entries in pal (0: none, rgba is packed by tex_pack). */
+int tex_choose_format(const TexDesc *d, uint8_t *rgba, int n, uint8_t *idx, uint16_t pal[256], int *ncol, int *c0t) {
+    uint32_t *px = (uint32_t *)(void *)rgba;
+    for (int i = 0; i < n; i++) {
+        uint32_t v = px[i];
+        if (d->alpha_only) v |= 0x00FFFFFFu;
+        if (d->opaque) v |= 0xFF000000u;
+        else if (d->alpha_cut) v = (v & 0x00FFFFFFu) | ((v >> 31) ? 0xFF000000u : 0);
+        px[i] = v;
+    }
+    *ncol = 0, *c0t = 0;
+    if (!d->opaque && !d->alpha_cut && tex_has_partial_alpha(rgba, n)) {
+        if (d->fmt == G_IM_FMT_I || d->fmt == G_IM_FMT_IA) return GE_TEX_A5I3; /* fixed gray palette, tex_pack */
+        if (tex_quant_a3i5(rgba, d->width, d->height, idx, pal)) return -1;
+        *ncol = 32;
+        return GE_TEX_A3I5;
+    }
+    if (!tex_exact_pal(rgba, n, 16, idx, pal, c0t)) return *ncol = 16, GE_TEX_PAL16;
+    if (!tex_gray_pal(rgba, n, idx, pal, c0t)) return *ncol = 256, GE_TEX_PAL256;
+    return GE_TEX_RGB5A1;
 }

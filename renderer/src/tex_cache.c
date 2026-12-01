@@ -58,7 +58,7 @@ static void make_key(TexCache *c, const TexDesc *d, TexKey *k) {
     k->w = d->width, k->h = d->height, k->line = d->line_bytes;
     k->fmt = d->fmt, k->siz = d->siz;
     k->cms = d->cms, k->cmt = d->cmt, k->masks = d->masks, k->maskt = d->maskt;
-    k->opaque = d->opaque;
+    k->opaque = d->opaque, k->alpha_cut = d->alpha_cut, k->alpha_only = d->alpha_only;
 }
 
 static uint32_t key_hash(const TexKey *k) {
@@ -88,7 +88,8 @@ static void slot_rebuild(TexCache *c) {
 static int same_key(const TexKey *a, const TexKey *b) {
     return a->addr == b->addr && a->tlut_hash == b->tlut_hash && a->w == b->w && a->h == b->h &&
            a->line == b->line && a->fmt == b->fmt && a->siz == b->siz && a->cms == b->cms && a->cmt == b->cmt &&
-           a->masks == b->masks && a->maskt == b->maskt && a->opaque == b->opaque;
+           a->masks == b->masks && a->maskt == b->maskt && a->opaque == b->opaque &&
+           a->alpha_cut == b->alpha_cut && a->alpha_only == b->alpha_only;
 }
 
 /* Reserve [off, off + bytes) in VRAM, ring order. A texture used this frame in the way makes the search jump
@@ -274,40 +275,40 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
             pal[i] = (uint16_t)(((n >> 11) & 31) | (((n >> 6) & 31) << 5) | (((n >> 1) & 31) << 10));
         }
     } else {
-        int fmt = tex_format_for(d->fmt);
+        /* direct color (RGBA, I, IA): the format by tex_choose_format */
+        uint32_t n = (uint32_t)d->width * d->height;
         if (tex_decode_rgba8888(d, c->rgba, TEX_DECODE_MAX_TEXELS)) {
             c->stats.fails++, c->stats.fail_decode++;
             log_miss(d, "FAIL dec", c->stage_used);
             return 0;
         }
-        if (d->opaque)
-            for (uint32_t i = 0; i < (uint32_t)d->width * d->height; i++) c->rgba[i * 4 + 3] = 255;
-        if (fmt == GE_TEX_RGB5A1 && tex_has_partial_alpha(c->rgba, d->width * d->height)) {
-            /* per-texel blending: A3I5 (8 alpha levels, 32 colors) instead of 1-bit alpha */
-            static uint8_t idx[TEX_DECODE_MAX_TEXELS];
-            uint16_t qpal[32];
-            if (tex_quant_a3i5(c->rgba, d->width, d->height, idx, qpal) ||
-                tex_pack_indices(idx, d->width, d->height, GE_TEX_A3I5, dst, TEX_STAGE_BYTES - c->stage_used, &p)) {
-                c->stats.fails++, c->stats.fail_pack++;
-                log_miss(d, "FAIL pack", c->stage_used);
-                return 0;
-            }
-            c->stage_used = (c->stage_used + p.bytes + 3) & ~3u;
-            pal_bytes = 64;
+        static uint8_t idx[TEX_DECODE_MAX_TEXELS];
+        uint16_t qpal[256];
+        int ncol = 0, c0t = 0;
+        int fmt = tex_choose_format(d, c->rgba, (int)n, idx, qpal, &ncol, &c0t);
+        if (fmt < 0) {
+            c->stats.fails++, c->stats.fail_pack++;
+            log_miss(d, "FAIL pack", c->stage_used);
+            return 0;
+        }
+        int r = ncol ? tex_pack_indices(idx, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p)
+                     : tex_pack(c->rgba, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p);
+        if (r) {
+            c->stats.fails++, c->stats.fail_pack++;
+            log_miss(d, "FAIL pack", c->stage_used);
+            return 0;
+        }
+        c->stage_used = (c->stage_used + p.bytes + 3) & ~3u;
+        if (ncol) {
+            pal_bytes = (uint32_t)ncol * 2u;
             pal = (uint16_t *)stage_take(c, pal_bytes);
             if (!pal) {
                 c->stage_used = stage_mark;
                 c->stats.fails++, c->stats.fail_pack++;
                 return 0;
             }
-            memcpy(pal, qpal, sizeof qpal);
-        } else {
-            if (tex_pack(c->rgba, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p)) {
-                c->stats.fails++, c->stats.fail_pack++;
-                log_miss(d, "FAIL pack", c->stage_used);
-                return 0;
-            }
-            c->stage_used = (c->stage_used + p.bytes + 3) & ~3u;
+            memcpy(pal, qpal, pal_bytes);
+            c0 = c0t;
         }
     }
 
