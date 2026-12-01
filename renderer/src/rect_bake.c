@@ -166,7 +166,7 @@ static int log_size(int n) {
 const GeTex *rect_bake(RspState *st, int tile, int flip, int32_t s0, int32_t t0, int32_t dsdx, int32_t dtdy, int w,
                        int h, int *tw, int *th) {
     int two = (st->other_h & (3u << G_MDSFT_CYCLETYPE)) == G_CYC_2CYCLE;
-    if (w <= 0 || h <= 0 || w > 64 || h > 64 || cc_texel_mask(st->combine, two) != 3) return 0;
+    if (w <= 0 || h <= 0 || w > 64 || h > 64 || cc_texel_mask(st->combine, two, st->prim_lod) != 3) return 0;
     int t0i = tile & 7, t1i = (tile + 1) & 7;
     const RdpTile *td0 = &st->rdp.tile[t0i], *td1 = &st->rdp.tile[t1i];
     TexDesc d0, d1;

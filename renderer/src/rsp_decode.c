@@ -310,7 +310,7 @@ static void flush_tex(RspState *st) {
     st->tex_missing = 0;
     PROF_BEGIN();
     int two = two_cycle(st);
-    int mask = st->tex_on ? cc_texel_mask(st->combine, two) : 0;
+    int mask = st->tex_on ? cc_texel_mask(st->combine, two, st->prim_lod) : 0;
     st->tp_on = 0;
     if (mask == 3) {
         int k = two_pass_alpha(st, two);
@@ -386,7 +386,7 @@ static void shade_vtx(RspState *st, const GeVtx *src, int two, GeVtx *out) {
             st->prog_valid = 1;
         }
         st->prog_stamp = st->shade_stamp;
-        st->draw_tile = (uint8_t)draw_tile(st, st->tex_on ? cc_texel_mask(st->combine, two) : 0);
+        st->draw_tile = (uint8_t)draw_tile(st, st->tex_on ? cc_texel_mask(st->combine, two, st->prim_lod) : 0);
     }
     const RdpTile *tile = &st->rdp.tile[st->draw_tile];
     /* neighbouring vertices often share a color: one-entry memo per program */
@@ -807,6 +807,7 @@ static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
             break;
         case G_SETPRIMCOLOR:
             color8(w1, st->prim);
+            if (st->prim_lod != (uint8_t)w0) st->tex_dirty = 1, st->shade_stamp++; /* texel mask: cc_texel_mask */
             st->prim_lod = (uint8_t)w0;
             if (st->tex_baked || st->tp_on) st->tex_dirty = 1; /* baked texture / pass-2 alpha depend on prim */
             return 1;

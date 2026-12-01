@@ -192,13 +192,26 @@ static int tex_bits(int m, int is_c) {
     return 0;
 }
 
-int cc_texel_mask(uint64_t combine, int two_cycle) {
+/* a c slot that makes (a - b) * c zero whatever a and b are (cc_compile's constants): the N64 idiom
+ * "TEXEL1, 0, PRIM_LOD_FRAC, COMBINED" with prim_lod 0 reads no second texture */
+static int c_zero(int m, int alpha, uint8_t prim_lod) {
+    if (alpha) return m == G_ACMUX_PRIM_LOD_FRAC ? !prim_lod : !(m >= 1 && m <= 5);
+    if (m <= 5) return 0;
+    return m == G_CCMUX_PRIM_LOD_FRAC ? !prim_lod
+                                      : !(m == G_CCMUX_COMBINED_ALPHA || m == G_CCMUX_TEXEL0_ALPHA ||
+                                          m == G_CCMUX_TEXEL1_ALPHA || m == G_CCMUX_PRIMITIVE_ALPHA ||
+                                          m == G_CCMUX_SHADE_ALPHA || m == G_CCMUX_ENV_ALPHA);
+}
+
+int cc_texel_mask(uint64_t combine, int two_cycle, uint8_t prim_lod) {
     int mask = 0;
     for (int n = 0; n <= two_cycle; n++) {
         CcCycle k;
         unpack(combine, n, &k);
-        mask |= tex_bits(k.a, 0) | tex_bits(k.b, 0) | tex_bits(k.c, 1) | tex_bits(k.d, 0);
-        mask |= tex_bits(k.aa, 0) | tex_bits(k.ab, 0) | tex_bits(k.ac, 0) | tex_bits(k.ad, 0);
+        if (!c_zero(k.c, 0, prim_lod)) mask |= tex_bits(k.a, 0) | tex_bits(k.b, 0) | tex_bits(k.c, 1);
+        mask |= tex_bits(k.d, 0);
+        if (!c_zero(k.ac, 1, prim_lod)) mask |= tex_bits(k.aa, 0) | tex_bits(k.ab, 0) | tex_bits(k.ac, 0);
+        mask |= tex_bits(k.ad, 0);
     }
     return mask;
 }
