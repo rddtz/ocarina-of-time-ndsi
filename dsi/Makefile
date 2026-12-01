@@ -94,10 +94,14 @@ GLUE_SRCS := $(wildcard $(ROOT)/dsi/src/game/*.c)
 GLUE_OBJS := $(patsubst $(ROOT)/%.c,$(BUILD)/glue/%.o,$(GLUE_SRCS))
 # the renderer's per-vertex/per-triangle code runs from ITCM (32K, no wait states) in ARM mode:
 # calico's ds9.ld places files named *.itcm.* there
-REND_HOT  := $(addprefix $(REND)/src/,rsp_decode.c rsp_cc.c ge_nds.c rsp_light.c mtx_convert.c tex_cache.c rdp_tex.c)
+REND_HOT  := $(addprefix $(REND)/src/,rsp_decode.c rsp_cc.c ge_nds.c rsp_light.c mtx_convert.c tex_cache.c)
 NDS_OBJS  := $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.o,$(filter-out $(REND_HOT),$(NDS_SRCS))) \
              $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.itcm.o,$(REND_HOT))
-OBJS      := $(GAME_OBJS) $(NDS_OBJS) $(GLUE_OBJS)
+# single-precision soft-float (ARM code in libgcc), called all over the game logic: from ITCM too, as copies of
+# the libgcc members renamed *.itcm.o; linked before libgcc, so its own members are not pulled in
+LIBGCC    := $(shell $(DEVKITARM)/bin/arm-none-eabi-gcc $(ARCH) -print-libgcc-file-name)
+FP_ITCM   := $(addprefix $(BUILD)/fp/,$(addsuffix .itcm.o,_arm_addsubsf3 _arm_muldivsf3 _arm_cmpsf2 _arm_unordsf2))
+OBJS      := $(GAME_OBJS) $(NDS_OBJS) $(GLUE_OBJS) $(FP_ITCM)
 
 .PHONY: all clean
 all: $(TARGET).nds
@@ -128,6 +132,10 @@ $(BUILD)/glue/%.o: $(ROOT)/%.c
 $(BUILD)/nds/%.itcm.o: $(ROOT)/%.c
 	@mkdir -p $(dir $@)
 	@$(CC) $(NDS_CFLAGS) -marm -O2 -MMD -MP -c -o $@ $< || (echo "FAIL: $<" && false)
+
+$(BUILD)/fp/%.itcm.o: $(LIBGCC)
+	@mkdir -p $(dir $@)
+	cd $(dir $@) && $(DEVKITARM)/bin/arm-none-eabi-ar x $(LIBGCC) $*.o && mv $*.o $*.itcm.o
 
 $(BUILD)/nds/%.o: $(ROOT)/%.c
 	@mkdir -p $(dir $@)
