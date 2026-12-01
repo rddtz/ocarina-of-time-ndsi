@@ -62,10 +62,17 @@ static void timer_poll(void) {
     sTicks += (u16)(now - sLast);
     sLast = now;
 }
+/* ticks * mul / 32728 without a 64-bit division (a library call of a few hundred cycles, and the game reads the
+ * clock often): exact while the tick count fits 32 bits (36 hours); mul = a * 32728 + b */
+static u64 ticks_scale(u64 ticks, u32 mul, u32 a, u32 b) {
+    if (ticks >> 32) return ticks * mul / 32728ull;
+    u32 t = (u32)ticks, q = t / 32728u, r = t % 32728u;
+    return (u64)q * mul + r * a + r * b / 32728u;
+}
 u64 osGetTime(void) {
     timer_poll();
     /* 32728.5 Hz -> 46875000 Hz (OS_CLOCK_RATE 62500000 * 3 / 4) */
-    return sTicks * 46875000ull / 32728ull;
+    return ticks_scale(sTicks, 46875000u, 1432u, 8504u);
 }
 u64 dsi_ticks(void) { /* raw 32728.5 Hz ticks (1024 bus cycles each) */
     timer_poll();
@@ -73,7 +80,7 @@ u64 dsi_ticks(void) { /* raw 32728.5 Hz ticks (1024 bus cycles each) */
 }
 u64 svcGetSystemTick(void) { /* 3DS tick: 268111856 Hz */
     timer_poll();
-    return sTicks * 268111856ull / 32728ull;
+    return ticks_scale(sTicks, 268111856u, 8192u, 4080u);
 }
 
 /* ---- 3DS linear memory -> plain heap ---- */
