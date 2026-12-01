@@ -64,6 +64,9 @@ void tex_cache_begin_frame(TexCache *c);
 void tex_cache_set_limit(TexCache *c, uint32_t bytes);
 /* NULL: unsupported, too big, staging or VRAM full (stats.fails) */
 const GeTex *tex_cache_get(TexCache *c, const TexDesc *d);
+/* the game rewrote [start, start + size): textures loaded from there are dropped (reloaded on next use).
+ * Their VRAM stays reserved until reclaimed (the frame being built may still use it). */
+void tex_cache_invalidate_range(TexCache *c, const void *start, uint32_t size);
 
 /* Textures built by the caller (not decoded from N64 memory), the key's fmt outside G_IM_FMT_*. prev: the
  * previous version (same key addr, fmt and size), whose VRAM the new one takes over unless used this frame. */

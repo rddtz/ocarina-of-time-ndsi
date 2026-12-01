@@ -175,7 +175,11 @@ void Port3ds_CaptureFrame5551(void *dst) {
     gfx_capture_request(dst, 320 * 240 * 2);
 }
 void PortOverlayStatics_Reset(uintptr_t vromStart) { (void)vromStart; } /* overlay .data reset: later */
-void gfx_texture_cache_invalidate_range(const void *start, u32 size) { (void)start; (void)size; }
+/* DMA destinations and rewritten buffers (font glyph slots reuse the same addresses per message) */
+void gfx_texture_cache_invalidate_range(const void *start, u32 size) {
+    extern void gfx_nds_invalidate_range(const void *start, uint32_t size);
+    gfx_nds_invalidate_range(start, size);
+}
 
 /* ---- assets come from the VROM image only: no natively linked asset map ---- */
 typedef struct { void *romStart, *romEnd, *native; } VromMapEntry;

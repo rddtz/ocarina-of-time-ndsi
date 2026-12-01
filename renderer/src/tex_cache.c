@@ -404,3 +404,14 @@ const GeTex *tex_cache_put(TexCache *c, const TexKey *k, const uint8_t *data, co
     c->stats.uploads++;
     return &e->tex;
 }
+
+void tex_cache_invalidate_range(TexCache *c, const void *start, uint32_t size) {
+    const uint8_t *lo = (const uint8_t *)start, *hi = lo + size;
+    for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
+        TexEntry *e = &c->e[i];
+        /* a texture whose source starts in the range (glyph slots, do-action labels, rewritten buffers): no
+         * lookup may find it again; its VRAM stays reserved like any entry until the ring reclaims it, so
+         * polygons of the frame being built that use it keep their texels */
+        if (e->used && e->key.addr >= lo && e->key.addr < hi) e->key.addr = (const uint8_t *)1, e->key.tlut_hash = 0;
+    }
+}
