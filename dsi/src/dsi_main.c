@@ -30,7 +30,19 @@ static void halt(const char *msg) {
     for (;;) swiWaitForVBlank();
 }
 
+/* DTCM bytes the main stack has never reached (painted at boot; the audio DMEM lives in DTCM too) */
+unsigned dsi_stack_free(void) {
+    extern unsigned __dtcm_bss_end[];
+    unsigned *p = __dtcm_bss_end;
+    while (*p == 0xA5A5A5A5u) p++;
+    return (unsigned)((char *)p - (char *)__dtcm_bss_end);
+}
 int main(void) {
+    {
+        extern unsigned __dtcm_bss_end[];
+        unsigned *p = __dtcm_bss_end, *e = (unsigned *)__builtin_frame_address(0) - 64;
+        while (p < e) *p++ = 0xA5A5A5A5u;
+    }
     setCpuClock(true);
     /* top screen: 3D (the game), bottom screen: text console */
     lcdMainOnTop();
