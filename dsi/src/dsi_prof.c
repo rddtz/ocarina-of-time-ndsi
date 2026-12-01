@@ -12,6 +12,9 @@
 #define PROF_SHIFT 8
 #define PROF_N (PROF_SPAN >> PROF_SHIFT)
 
+#ifndef DSI_PROF_PAGES
+#define DSI_PROF_PAGES 3
+#endif
 unsigned short gProfBucket[PROF_N];
 unsigned short gProfItcmB[512]; /* ITCM 0x01ff8000-0x01ffffff in 64-byte buckets */
 unsigned gProfOther, gProfItcm, gProfTotal;
@@ -80,7 +83,7 @@ void dsi_prof_report(int lines) {
     static int page;
     char b[48];
     memset(done, 0, sizeof done);
-    if (page == 3) { /* ITCM page */
+    if (page == DSI_PROF_PAGES) { /* ITCM page */
         static unsigned char idone[512];
         memset(idone, 0, sizeof idone);
         for (int l = 0; l < lines; l++) {
@@ -97,14 +100,21 @@ void dsi_prof_report(int lines) {
         page = 0;
         return;
     }
-    for (int l = 0; l < lines * (page + 1); l++) {
+    /* two buckets per line: "address samples address samples" */
+    unsigned prev = 0, prevn = 0;
+    for (int l = 0; l < 2 * lines * (page + 1); l++) {
         unsigned best = 0, bi = 0;
         for (unsigned i = 0; i < PROF_N; i++)
             if (gProfBucket[i] > best && !(done[i >> 4] & (1u << (i & 15)))) best = gProfBucket[i], bi = i;
         if (!best) break;
         done[bi >> 4] |= 1u << (bi & 15);
-        if (l < lines * page) continue;
-        snprintf(b, sizeof b, "%08x %5u", PROF_BASE + (bi << PROF_SHIFT), best);
+        if (l < 2 * lines * page) continue;
+        if (!(l & 1)) {
+            prev = bi, prevn = best;
+            continue;
+        }
+        snprintf(b, sizeof b, "%06x %4u %06x %4u", (PROF_BASE + (prev << PROF_SHIFT)) & 0xFFFFFF, prevn,
+                 (PROF_BASE + (bi << PROF_SHIFT)) & 0xFFFFFF, best);
         dsi_print(b);
     }
     snprintf(b, sizeof b, "p%d tot %u itcm %u oth %u", page, gProfTotal, gProfItcm, gProfOther);

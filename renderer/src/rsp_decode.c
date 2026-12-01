@@ -19,11 +19,18 @@
 
 uint32_t (*rsp_prof_clock)(void);
 static int rsp_run_inner(RspState *st, const Gfx *dl);
+/* renderer timing for the stats screen: debug console builds (or -DRSP_PROF) only, thousands of clock reads a
+ * frame are not free */
+#if defined(DSI_DEBUG_CONSOLE) || defined(RSP_PROF) || defined(RSP_PROF_FINE)
 #define PROF_BEGIN() uint32_t prof_t0 = rsp_prof_clock ? rsp_prof_clock() : 0
 #define PROF_END(st, k) \
     do { \
         if (rsp_prof_clock) (st)->cnt.prof[k] += rsp_prof_clock() - prof_t0; \
     } while (0)
+#else
+#define PROF_BEGIN() ((void)0)
+#define PROF_END(st, k) ((void)0)
+#endif
 /* per-triangle and per-vertex timing: a clock read costs ~75 cycles on the DSi, more than what it would
  * measure, so these scopes are timed only with -DRSP_PROF_FINE */
 #ifdef RSP_PROF_FINE
