@@ -384,16 +384,36 @@ static inline uint32_t rgba_word(const uint8_t c[4]) {
     return (uint32_t)c[0] | (uint32_t)c[1] << 8 | (uint32_t)c[2] << 16 | (uint32_t)c[3] << 24;
 }
 
+/* compiled combiners by their inputs: the same few states (combine, prim, env) come back every frame, a copy is
+ * cheaper than cc_compile. Direct-mapped, in main RAM. */
+#define PROG_CACHE 64
+static struct {
+    uint64_t combine;
+    uint32_t prim, env;
+    uint8_t two, lod, valid;
+    CcProg prog;
+} sProgCache[PROG_CACHE];
+
 static void shade_vtx(RspState *st, const GeVtx *src, int two, GeVtx *out) {
     if (st->prog_stamp != st->shade_stamp) { /* the combiner only changes with its own inputs */
         uint32_t prim = rgba_word(st->prim), env = rgba_word(st->env);
         if (!st->prog_valid || st->prog_combine != st->combine || st->prog_two != two || st->prog_prim != prim ||
             st->prog_env != env || st->prog_lod != st->prim_lod) {
-            CcInputs in;
-            for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i];
-            in.prim_lod = st->prim_lod;
-            cc_compile(st->combine, two, &in, &st->prog);
-            st->cnt.prog_compiles++;
+            uint32_t hk = (uint32_t)st->combine * 2654435761u ^ (uint32_t)(st->combine >> 32) ^ prim * 0x9E3779B1u ^
+                          env * 0x85EBCA6Bu ^ ((uint32_t)st->prim_lod << 8 | (uint32_t)two);
+            __typeof__(&sProgCache[0]) e = &sProgCache[(hk ^ hk >> 16) & (PROG_CACHE - 1)];
+            if (e->valid && e->combine == st->combine && e->prim == prim && e->env == env && e->two == two &&
+                e->lod == st->prim_lod) {
+                st->prog = e->prog;
+            } else {
+                CcInputs in;
+                for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i];
+                in.prim_lod = st->prim_lod;
+                cc_compile(st->combine, two, &in, &st->prog);
+                st->cnt.prog_compiles++;
+                e->combine = st->combine, e->prim = prim, e->env = env, e->two = (uint8_t)two;
+                e->lod = st->prim_lod, e->valid = 1, e->prog = st->prog;
+            }
             st->prog_combine = st->combine, st->prog_two = (uint8_t)two, st->prog_lod = st->prim_lod;
             st->prog_prim = prim, st->prog_env = env;
             st->prog_valid = 1;
