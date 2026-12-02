@@ -23,10 +23,13 @@ extern int ge_nds_vblank_worker;
 void ge_nds_vblank_work(void);
 int ge_nds_frame_sent(void);
 
+extern void dsi_diag_vblank(void) __attribute__((weak)); /* hardware test builds (DSI_DIAG, dsi_platform.c) */
+
 static int vblank_entry(void *arg) {
     (void)arg;
     for (;;) {
         swiWaitForVBlank();
+        if (dsi_diag_vblank) dsi_diag_vblank();
         /* only once the GE has the whole frame (its swap is this VBlank); while the DMA still feeds it, the
          * old frame stays on screen another retrace */
         if (ge_nds_vblank_pending && ge_nds_frame_sent()) {
@@ -89,7 +92,9 @@ static void capture_frame(void) {
     } else if (sCapState == 1) {
         const uint16_t *px = ge_nds_capture_pixels();
         if (px) {
+            DSI_STAGE(21);
             tex_quant_bgr555_pal256(px, 256 * 192, sCapIdx, sCapPal);
+            DSI_STAGE(22);
             ge_nds_capture_release();
             tex_cache_set_limit(&sTex, full);
             sCapState = 2;

@@ -7,6 +7,13 @@
 #include "rdp_tex.h"
 #include "rsp_cc.h"
 
+#ifdef DSI_DIAG /* hardware test builds: where the ARM9 is (dsi/src/dsi_platform.c dsi_diag_vblank) */
+extern volatile unsigned char gDsiStage;
+#define DSI_STAGE(n) (gDsiStage = (n))
+#else
+#define DSI_STAGE(n) ((void)0)
+#endif
+
 #define RSP_VTX_MAX 64
 #define RSP_DL_DEPTH 10
 #define RSP_MTX_DEPTH 10

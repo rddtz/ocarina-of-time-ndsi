@@ -108,6 +108,8 @@ FP_ITCM   := $(addprefix $(BUILD)/fp/,$(addsuffix .itcm.o,_arm_addsubsf3 _arm_mu
              _arm_fixsfsi))
 OBJS      := $(GAME_OBJS) $(NDS_OBJS) $(GLUE_OBJS) $(FP_ITCM)
 
+comma := ,
+
 .PHONY: all clean
 all: $(TARGET).nds
 
@@ -158,6 +160,7 @@ $(BUILD)/asset_syms.ld: $(OBJS) $(ROOT)/tools/mksyms.py
 
 $(TARGET).elf: $(OBJS) $(BUILD)/asset_syms.ld
 	$(CC) $(ARCH) -specs=$(DEVKITPRO)/calico/share/ds9.specs -L$(DEVKITPRO)/calico/lib -Wl,-Map,$(BUILD)/oot.map \
+	  $(if $(findstring -DDSI_DIAG,$(NDS_EXTRA)),-Wl$(comma)--wrap=fread) \
 	  -o $@ $(OBJS) $(GAME)/port/rom_symbols.ld $(GAME)/port/audio_syms_stub.ld $(BUILD)/asset_syms.ld -L$(LIBNDS)/lib -L$(DEVKITPRO)/calico/lib -lfilesystem -lfat -lnds9 -lcalico_ds9 -lm
 
 # NitroFS: the asset image (tools/mkvrom.py) rides inside the .nds as nitro:/oot/oot_dsi.vrom

@@ -50,7 +50,14 @@ static void start(void) {
 void Port3ds_AudioTaskRun(void *task) {
     extern uint32_t (*rsp_prof_clock)(void);
     uint32_t t0 = rsp_prof_clock ? rsp_prof_clock() : 0;
+#ifdef DSI_DIAG
+    extern volatile unsigned char gDsiStage;
+    gDsiStage = 61;
     PortAudio_RunTask(task);
+    gDsiStage = 62;
+#else
+    PortAudio_RunTask(task);
+#endif
     if (rsp_prof_clock) gDsiAudioCycles += rsp_prof_clock() - t0;
 }
 

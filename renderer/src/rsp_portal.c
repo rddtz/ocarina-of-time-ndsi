@@ -59,7 +59,9 @@ void rsp_portal_draw(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         if (reserve > PORTAL_RESERVE) reserve = PORTAL_RESERVE;
         if (reserve < 0) reserve = 0;
     }
+    DSI_STAGE(31);
     ge_portal_draw(clip, uv, st->portal_w, st->portal_h, d, reserve, alpha31);
+    DSI_STAGE(32);
     st->ovl_layer += reserve;
     /* the backend's polygon and texture state changed */
     st->poly_sent = -1;

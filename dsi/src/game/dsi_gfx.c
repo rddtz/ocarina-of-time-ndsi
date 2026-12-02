@@ -20,6 +20,14 @@ static int update_rate(void) {
 
 static u32 sRenderTicks, sGameTicks; /* OSTime units (46.875 MHz) */
 
+#ifdef DSI_DIAG /* hardware test builds: where the ARM9 is (dsi_platform.c dsi_diag_vblank) */
+extern volatile unsigned char gDsiStage;
+extern volatile unsigned gDsiDiagFrames;
+#define DSI_STAGE(n) (gDsiStage = (n))
+#else
+#define DSI_STAGE(n) ((void)0)
+#endif
+
 void PortGfx_RunTask(OSTask *task) {
     static int sInit;
     static unsigned sFrames;
@@ -53,11 +61,16 @@ void PortGfx_RunTask(OSTask *task) {
         static u64 sLastEnd;
         u64 t0 = osGetTime();
         if (sLastEnd) sGameTicks += (u32)(t0 - sLastEnd);
+        DSI_STAGE(20);
         gfx_start_frame();
+        DSI_STAGE(30);
         gfx_run((union Gfx *)task->t.data_ptr);
         sRenderTicks += (u32)(osGetTime() - t0);
+        DSI_STAGE(40);
         gfx_end_frame(); /* waits for VBlank */
+        DSI_STAGE(50);
         dsi_pace(update_rate());
+        DSI_STAGE(70);
         sLastEnd = osGetTime();
     }
     {
@@ -74,8 +87,14 @@ void PortGfx_RunTask(OSTask *task) {
          * retraces on the DSi, so the cap must cover that or the sound has a gap every frame */
         if (!sPumpedVbl || due > 12) due = sPumpedVbl ? 12 : 1;
         sPumpedVbl = dsi_vblank_count();
+        DSI_STAGE(60);
         while (due--) Port3ds_PumpAudio();
+        DSI_STAGE(80);
         PortSram_Tick();
+        DSI_STAGE(10); /* back to the game's logic */
+#ifdef DSI_DIAG
+        gDsiDiagFrames++;
+#endif
     }
     #ifndef DSI_MISS_DUMP
 #define DSI_MISS_DUMP 0x7fffffff

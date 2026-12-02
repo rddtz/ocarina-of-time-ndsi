@@ -236,4 +236,49 @@ void dsi_pace(int rate) {
 unsigned dsi_vblank_count(void) {
     return sVBlanks;
 }
+
+#ifdef DSI_DIAG
+/* Hardware test build: where the ARM9 is (gDsiStage, set along the frame), the game frame count and the lowest
+ * free DTCM stack seen, drawn at the top left of the touch panel by the VBlank worker (gfx_nds.c) each retrace.
+ * A freeze leaves the last stage on screen; numbers that stop changing altogether mean the interrupts stopped. */
+volatile unsigned char gDsiStage;
+volatile unsigned gDsiDiagFrames;
+static const unsigned short kDigit[10] = {0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9,
+                                          0x79CF, 0x79EF, 0x7249, 0x7BEF, 0x7BCF}; /* 3x5, row-major, MSB first */
+static void diag_num(int x, unsigned v, int digits) {
+    vu16 *fb = (vu16 *)BG_GFX_SUB;
+    for (int d = digits - 1; d >= 0; d--, v /= 10) {
+        unsigned g = kDigit[v % 10];
+        for (int r = 0; r < 12; r++) /* 2x scale, a black row above and below */
+            for (int c = 0; c < 8; c += 2) {
+                int on0 = r >= 1 && r < 11 && c / 2 < 3 && (g >> (14 - ((r - 1) / 2) * 3 - c / 2)) & 1;
+                int on1 = r >= 1 && r < 11 && c / 2 < 3 && (g >> (14 - ((r - 1) / 2) * 3 - c / 2)) & 1;
+                /* palette 215: white, 0: black (dsi_panel.c 6x6x6 cube) */
+                fb[(r * 256 + x + d * 8 + c) / 2] = (u16)((on0 ? 215 : 0) | (on1 ? 215 : 0) << 8);
+            }
+    }
+}
+/* ROM reads (game/port/src/dma_shim.c): linked with --wrap=fread in DSI_DIAG builds (dsi/Makefile) */
+size_t __real_fread(void *p, size_t s, size_t n, FILE *f);
+size_t __wrap_fread(void *p, size_t s, size_t n, FILE *f) {
+    unsigned char st = gDsiStage;
+    gDsiStage = 90;
+    size_t r = __real_fread(p, s, n, f);
+    gDsiStage = st;
+    return r;
+}
+void dsi_diag_vblank(void) {
+    extern int dsi_panel_on;
+    extern unsigned dsi_stack_free(void);
+    static unsigned sMinFree = ~0u, sTick;
+    if (!dsi_panel_on) return;
+    if ((sTick++ & 15) == 0) {
+        unsigned f = dsi_stack_free();
+        if (f < sMinFree) sMinFree = f;
+    }
+    diag_num(0, gDsiStage, 2);
+    diag_num(24, gDsiDiagFrames, 5);
+    diag_num(72, sMinFree == ~0u ? 0 : sMinFree, 5);
+}
+#endif
 unsigned gDsiFramesDropped;
