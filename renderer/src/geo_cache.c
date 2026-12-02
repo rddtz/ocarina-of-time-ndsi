@@ -115,13 +115,14 @@ static struct {
 } sRanges[GEO_RANGES];
 static int sRangesN;
 
-unsigned geo_stats[8]; /* blocks replayed, triangles replayed, blocks recorded, aborted */
+unsigned geo_stats[10]; /* blocks replayed, triangles replayed, blocks recorded, aborted */
 
 static uint32_t frame_now(void) {
     return sSt->tcache->frame;
 }
 
 static void drop_all(void) {
+    geo_stats[8]++;
     ge_nds_dma_wait();
     memset(sPcs, 0, sizeof sPcs);
     sHead = sArena;
@@ -249,6 +250,23 @@ static uint32_t canon(const RspState *st, uint32_t *out, uint32_t mask) {
 #define MDL ((offsetof(RspState, model) - KEY_START) / 4)
 static uint32_t sTmpl[KW];
 
+#define W1A ((offsetof(RspState, rdp.img) - KEY_START) / 4)
+#define W1B ((offsetof(RspState, rdp.tlut) - KEY_START) / 4)
+#define W2A ((offsetof(RspState, tex_on) - KEY_START) / 4)
+#define W2B ((offsetof(RspState, tex_dirty) - KEY_START + 3) / 4)
+#define MDLB (MDL + RSP_MTX_DEPTH * 16)
+/* the word ranges compare() reads: [a, b), kind 1 in the masked windows, 2 the model stack */
+#define RUNS_MAX 96
+static struct {
+    uint16_t a, b;
+    uint8_t kind;
+} sRuns[RUNS_MAX];
+static int sRunsN;
+
+static void run_add(unsigned a, unsigned b, int kind) {
+    if (sRunsN < RUNS_MAX) sRuns[sRunsN].a = (uint16_t)a, sRuns[sRunsN].b = (uint16_t)b, sRuns[sRunsN++].kind = (uint8_t)kind;
+}
+
 static void tmpl_init(void) {
     RspState *ones = malloc(sizeof *ones);
     if (!ones) return;
@@ -258,34 +276,56 @@ static void tmpl_init(void) {
     free(ones);
     /* model_top itself is keyed */
     sTmpl[(offsetof(RspState, model_top) - KEY_START) / 4] = 0xFFFFFFFFu;
+    sRunsN = 0;
+    unsigned i = 0;
+    while (i < KW) {
+        if (i == MDL) {
+            run_add(MDL, MDLB, 2), i = MDLB;
+        } else if (i == W1A || i == W2A) {
+            unsigned e = i == W1A ? W1B : W2B;
+            run_add(i, e, 1), i = e;
+        } else if (!sTmpl[i]) {
+            i++;
+        } else {
+            unsigned a = i;
+            while (i < KW && sTmpl[i] && i != MDL && i != W1A && i != W2A) i++;
+            run_add(a, i, 0);
+        }
+    }
+    if (sRunsN == RUNS_MAX) sRunsN = 0; /* cannot happen: every start point records, nothing replays */
 }
 
-static void mask_tmpl(uint32_t *mt, uint32_t mask) {
-    memcpy(mt, sTmpl + MW0, (MW1 - MW0) * 4);
+/* the masked windows' template: sTmpl with the mask's groups cleared */
+static const uint32_t *mask_tmpl(uint32_t *mt, uint32_t mask) {
+    if (!mask) return sTmpl + MW0;
+    memcpy(mt + (W1A - MW0), sTmpl + W1A, (W1B - W1A) * 4);
+    memcpy(mt + (W2A - MW0), sTmpl + W2A, (W2B - W2A) * 4);
     key_clear((uint8_t *)mt - MW0 * 4, mask);
+    return mt;
 }
 
-/* the key's word i (i < KW): w, the state's word, as canon() would leave it */
-#define KEY_LOOP(BODY) \
-    do { \
-        const uint32_t *sw = (const uint32_t *)(const void *)((const uint8_t *)st + KEY_START); \
-        unsigned mz0 = MDL + (unsigned)(st->model_top + 1) * 16, mz1 = MDL + RSP_MTX_DEPTH * 16; \
-        unsigned i; \
-        for (i = 0; i < mz0; i++) { uint32_t w = sw[i] & sTmpl[i]; BODY; } \
-        for (; i < mz1; i++) { uint32_t w = 0; BODY; } \
-        for (; i < MW0; i++) { uint32_t w = sw[i] & sTmpl[i]; BODY; } \
-        for (; i < MW1; i++) { uint32_t w = sw[i] & mt[i - MW0]; BODY; } \
-        for (; i < KW; i++) { uint32_t w = sw[i] & sTmpl[i]; BODY; } \
-    } while (0)
-
-static uint32_t key_hash(const RspState *st, const uint32_t *mt) {
-    uint32_t h = 2166136261u;
-    KEY_LOOP(h = (h ^ w) * 16777619u);
-    return h;
-}
-
+/* the state equals a key image made by canon() with the same mask (words outside the runs are 0 in both) */
 static int key_eq(const RspState *st, const uint32_t *mt, const uint32_t *key) {
-    KEY_LOOP(if (w != key[i]) return 0);
+    const uint32_t *sw = (const uint32_t *)(const void *)((const uint8_t *)st + KEY_START);
+    if (!sRunsN) return 0;
+    for (int r = 0; r < sRunsN; r++) {
+        unsigned i = sRuns[r].a, e = sRuns[r].b;
+        switch (sRuns[r].kind) {
+            case 0:
+                for (; i < e; i++)
+                    if ((sw[i] & sTmpl[i]) != key[i]) return 0;
+                break;
+            case 1:
+                for (; i < e; i++)
+                    if ((sw[i] & mt[i - MW0]) != key[i]) return 0;
+                break;
+            default: /* the matrices up to model_top (the key's are 0 past its own model_top, compared later) */
+                e = MDL + (unsigned)(st->model_top + 1) * 16;
+                for (; i < e; i++)
+                    if (sw[i] != key[i]) return 0;
+                break;
+        }
+    }
     return 1;
 }
 
@@ -621,43 +661,50 @@ static int replay(RspState *st, GeoBlock *b, const Gfx **pc, const Gfx **stack, 
     if (*depth + b->frames_n > RSP_DL_DEPTH) return 0;
     for (int i = 0; i < b->tex_n; i++) {
         TexEntry *t = b->tex[i];
-        if (!t->used || t->gen != b->tex_gen[i]) return 0;
+        if (!t->used || t->gen != b->tex_gen[i]) {
+            geo_stats[9]++;
+            return 0;
+        }
     }
     uint32_t frame = st->tcache->frame;
     for (int i = 0; i < b->tex_n; i++) b->tex[i]->last_frame = frame;
     ge_nds_dma_wait(); /* the previous block, which may be this one */
+    int flush = 0;
     if (b->lit_n && !lights_eq(&b->lights, &st->lights)) {
         geo_stats[7]++;
         /* the lights changed since the color words were made: light and combine the lit vertices again */
         int32_t coeff[RSP_LIGHTS_MAX][3];
         light_prepare(&st->lights, st->model[st->model_top], coeff);
-        uint32_t last_src = 0, last_col = 0;
-        int last_prog = -1;
+        /* a vertex shared by several triangles is lit once: colors by (normal, alpha, program) */
+        static uint32_t ckey[256], ccol[256], cgen[256], gen;
+        if (++gen == 0) memset(cgen, 0, sizeof cgen), gen = 1;
         for (int i = 0; i < b->lit_n; i++) {
             const GeoLit *l = &b->lit[i];
             if (l->prog == 0xFF) {
                 b->words[l->off] = b->words[l->src];
                 continue;
             }
-            if (l->src != last_src || l->prog != last_prog) {
+            uint32_t k = l->src ^ (uint32_t)l->prog * 0x9E3779B1u;
+            unsigned h = (k * 2654435761u) >> 24;
+            if (cgen[h] != gen || ckey[h] != l->src || (ccol[h] >> 16) != l->prog) {
                 uint8_t rgb[3];
                 light_vertex(&st->lights, coeff, (int8_t)l->src, (int8_t)(l->src >> 8), (int8_t)(l->src >> 16), rgb);
                 uint32_t in = (uint32_t)rgb[0] | (uint32_t)rgb[1] << 8 | (uint32_t)rgb[2] << 16 | (l->src & 0xFF000000u);
                 uint32_t c = cc_run_word(&b->progs[l->prog], in);
-                last_col = (c >> 3 & 0x1F) | (c >> 6 & 0x3E0) | (c >> 9 & 0x7C00);
-                last_src = l->src, last_prog = l->prog;
+                cgen[h] = gen, ckey[h] = l->src;
+                ccol[h] = (uint32_t)l->prog << 16 | (c >> 3 & 0x1F) | (c >> 6 & 0x3E0) | (c >> 9 & 0x7C00);
             }
-            b->words[l->off] = last_col;
+            b->words[l->off] = ccol[h] & 0xFFFF;
         }
         memcpy(&b->lights, &st->lights, sizeof b->lights);
-        ge_nds_dc_flush(b->words, b->words_n * 4);
+        flush = 1;
     }
     /* world polygon IDs continue from the frame's counter */
     for (int i = 0; i < b->patch_n; i++) {
         uint32_t *w = &b->words[b->patch[i]];
         *w = (*w & ~(63u << 24)) | ge_nds_poly_world_next() << 24;
-        ge_nds_dc_flush(w, 4);
     }
+    if (flush || b->patch_n) ge_nds_dc_flush(b->words, b->words_n * 4);
     ge_nds_dma_send(b->words, b->words_n);
     /* the state the block left */
     {
@@ -740,11 +787,10 @@ const Gfx *geo_start(RspState *st, const Gfx *pc, const Gfx **stack, int *depth)
     if (e->skip_until && (int32_t)(frame - e->skip_until) < 0) return pc;
     if (st->tex_bound == &st->tex_white) return pc;
     uint32_t mask = e->mask_known ? e->mask : 0;
-    uint32_t mt[MW1 - MW0];
-    mask_tmpl(mt, mask);
-    uint32_t h = key_hash(st, mt);
+    uint32_t mtb[MW1 - MW0];
+    const uint32_t *mt = mask_tmpl(mtb, mask);
     for (GeoBlock *b = e->first; b; b = b->next) {
-        if (b->hash != h || b->mask != mask || !key_eq(st, mt, b->key)) continue;
+        if (b->mask != mask || !key_eq(st, mt, b->key)) continue;
         if (b->seg[0] != st->seg[2] || b->seg[1] != st->seg[3] || b->seg[2] != st->seg[4] || b->seg[3] != st->seg[5])
             continue;
         if (replay(st, b, &pc, stack, depth)) {
@@ -763,7 +809,7 @@ const Gfx *geo_start(RspState *st, const Gfx *pc, const Gfx **stack, int *depth)
     }
     if (st->be != sReal) guard_off();
     static uint32_t key[KW];
-    canon(st, key, mask);
+    uint32_t h = canon(st, key, mask);
     rec_begin(st, e, pc, *depth, key, h);
     return pc;
 }

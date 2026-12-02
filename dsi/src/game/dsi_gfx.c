@@ -285,10 +285,11 @@ void PortGfx_RunTask(OSTask *task) {
               PortDbgX("SUM shades/vtx/cc/tris", sCnt[0] << 16 | sCnt[1]); PortDbgX("SUM cc/tris", sCnt[2] << 16 | sCnt[3]); }
 #endif
 #ifdef GEO_CACHE
-            { extern unsigned geo_stats[8];
+            { extern unsigned geo_stats[10];
               PortDbgX("GEO blocks/tris per f", (geo_stats[0] / 60) << 16 | geo_stats[1] / 60);
               geo_stats[0] = geo_stats[1] = 0;
-              PortDbgX("GEO recorded/aborted", geo_stats[2] << 16 | geo_stats[3]); PortDbgX("GEO relit per f", geo_stats[7] / 60); geo_stats[7] = 0; }
+              PortDbgX("GEO recorded/aborted", geo_stats[2] << 16 | geo_stats[3]); PortDbgX("GEO relit per f", geo_stats[7] / 60); geo_stats[7] = 0;
+              PortDbgX("GEO drops/texfail", geo_stats[8] << 16 | geo_stats[9]); PortDbgX("GEO recs/tiny", geo_stats[4] << 16 | geo_stats[5]); }
 #endif
             PortDbgX(" audio us/frame", gDsiAudioCycles / 2010);
             PortDbgX(" audio underruns", gDsiAudioUnderruns);

@@ -21,7 +21,7 @@ void geo_rec_tri(RspState *st, uint32_t w0, uint32_t w1, const Gfx *at, const Gf
 const Gfx *geo_resume(RspState *st, const Gfx *pc, const Gfx **stack, int *depth);
 void geo_rec_addr(uint32_t w1, const void *p);
 void geo_rec_colors(const uint32_t *q, const GeVtx *a, const GeVtx *b, const GeVtx *c);
-extern unsigned geo_stats[8];
+extern unsigned geo_stats[10];
 #endif
 
 #endif
