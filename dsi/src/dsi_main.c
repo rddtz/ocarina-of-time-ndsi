@@ -30,12 +30,13 @@ static void halt(const char *msg) {
     for (;;) swiWaitForVBlank();
 }
 
-/* DTCM bytes the main stack has never reached (painted at boot; the audio DMEM lives in DTCM too) */
+/* DTCM bytes above the audio DMEM (at the bottom of the stack area, audio_microcode.c) the main stack has never
+ * reached (painted at boot) */
 unsigned dsi_stack_free(void) {
-    extern unsigned __dtcm_bss_end[];
-    unsigned *p = __dtcm_bss_end;
+    extern unsigned char *const gPortDmemDtcmEnd;
+    unsigned *p = (unsigned *)(((unsigned)gPortDmemDtcmEnd + 3) & ~3u), *e = p;
     while (*p == 0xA5A5A5A5u) p++;
-    return (unsigned)((char *)p - (char *)__dtcm_bss_end);
+    return (unsigned)((char *)p - (char *)e);
 }
 int main(void) {
     {
