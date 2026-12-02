@@ -62,7 +62,7 @@ typedef struct {
     int model_top;
     int model_dirty;
     int poly_sent;               /* cull | alpha << 2 | fog << 7 last given to set_poly */
-    int tri_fast;                /* the last triangle's state flushes hold for the next one (draw_tri) */
+    int tri_fast;                /* draw_tri: flushes hold for the next triangle: 1, 2 + alpha */
     int depth_mode_sent;         /* GE_DEPTH_* and layer last given to set_depth (flush_depth) */
     int32_t depth_sent;
     int zseen, zseen_prev, sky_layer, ovl_layer; /* no-z depth layers this frame */

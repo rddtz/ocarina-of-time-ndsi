@@ -589,13 +589,16 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         st->cnt.tris_oob++;
         return;
     }
-    /* no command but vertex loads and triangles since a z-buffered, opaque (alpha 31), single-pass triangle:
-     * the checks and flushes below would give the same answers and send nothing */
+    /* no command but vertex loads and triangles since a z-buffered single-pass triangle (translucent: of the same
+     * polygon alpha): the checks and flushes below would give the same answers and send nothing */
     if (TRI_FAST && st->tri_fast) {
-        const GeVtx *va = shaded(st, a), *vb = shaded(st, b), *vc = shaded(st, c);
-        st->cnt.tris++;
-        st->be->triangle(st->be->ctx, va, vb, vc);
-        return;
+        const GeVtx *va = shaded(st, a);
+        if (st->tri_fast == 1 || (va->a >> 3) + 2 == st->tri_fast) { /* translucent: the same polygon alpha */
+            const GeVtx *vb = shaded(st, b), *vc = shaded(st, c);
+            st->cnt.tris++;
+            st->be->triangle(st->be->ctx, va, vb, vc);
+            return;
+        }
     }
     if ((st->geometry_mode & G_CULL_BOTH) == G_CULL_BOTH) return;
     if (st->portal_addr && rsp_portal_hit(st)) { /* textured from the off-screen target: its triangles instead */
@@ -682,8 +685,9 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     } else {
         st->be->triangle(st->be->ctx, va, vb, vc);
         /* flush_depth sent the game depth (no layer taken), alpha 31 whatever the vertices */
-        st->tri_fast = TRI_FAST && !st->portal_addr && alpha31 == 31 && !blend_uses_alpha(st) &&
-                       (st->geometry_mode & G_ZBUFFER) && (st->other_l & Z_CMP);
+        st->tri_fast = TRI_FAST && !st->portal_addr && (st->geometry_mode & G_ZBUFFER) && (st->other_l & Z_CMP)
+                           ? (blend_uses_alpha(st) ? 2 + alpha31 : 1)
+                           : 0;
     }
     PROF_END_F(st, PROF_GE);
 }
