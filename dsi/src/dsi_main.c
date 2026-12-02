@@ -3,10 +3,34 @@
 #include <fat.h>
 #include <filesystem.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 /* The asset image ships inside the .nds (NitroFS); a copy on the SD card (sd: on DSi, fat: via DLDI)
  * is used when the .nds was built without it. */
 static const char *const kRomPaths[] = {"nitro:/oot/oot_dsi.vrom", "sd:/oot/oot_dsi.vrom", "fat:/oot/oot_dsi.vrom"};
+
+/* Settings: the 3DS port's settings.txt mechanism (game/port/src/3ds_main.c, "key=value" lines), on the SD card
+ * next to the asset image. Only frameskip=0/1 so far (dsi_gfx.c); a missing file keeps the defaults.
+ * DSI_FRAMESKIP=1 (GAME_EXTRA/NDS_EXTRA) builds a ROM with frame skip on by default. */
+#ifndef DSI_FRAMESKIP
+#define DSI_FRAMESKIP 0
+#endif
+int gDsiFrameSkip = DSI_FRAMESKIP;
+static const char *const kSettingsPaths[] = {"sd:/oot/settings.txt", "fat:/oot/settings.txt"};
+
+static void load_settings(void) {
+    char line[128];
+    for (unsigned i = 0; i < sizeof(kSettingsPaths) / sizeof(kSettingsPaths[0]); i++) {
+        FILE *f = fopen(kSettingsPaths[i], "r");
+        if (!f) continue;
+        while (fgets(line, sizeof line, f)) {
+            if (!strncmp(line, "frameskip=", 10)) gDsiFrameSkip = atoi(line + 10) != 0;
+        }
+        fclose(f);
+        return;
+    }
+}
 
 extern void PortDma_Init(const char *romPath);
 extern void Locale_Init(void);
@@ -93,6 +117,9 @@ int main(void) {
     }
     if (!rom) halt("missing /oot/oot_dsi.vrom on the SD card");
     say(rom);
+    load_settings();
+    siprintf(line, "frameskip %d", gDsiFrameSkip);
+    say(line);
     PortDma_Init(rom);
     {
         extern int ge_nds_vram_banks;
