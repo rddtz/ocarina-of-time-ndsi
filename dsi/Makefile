@@ -92,7 +92,8 @@ NDS_SRCS  := $(wildcard $(ROOT)/dsi/src/*.c) $(REND_SRCS)
 # DSi glue that needs the game's headers (ultra64 types) compiles in the game world
 GLUE_SRCS := $(wildcard $(ROOT)/dsi/src/game/*.c)
 GLUE_OBJS := $(patsubst $(ROOT)/%.c,$(BUILD)/glue/%.o,$(GLUE_SRCS))
-# the renderer's per-vertex/per-triangle code runs from ITCM (32K, no wait states) in ARM mode:
+# the renderer's per-vertex/per-triangle code runs from ITCM (32K, no wait states) in ARM mode, its small copy
+# loops inline (-fno-tree-loop-distribute-patterns: not calls to memcpy/memset in main RAM):
 # calico's ds9.ld places files named *.itcm.* there
 REND_HOT  := $(addprefix $(REND)/src/,rsp_decode.c rsp_cc.c ge_nds.c rsp_light.c \
              $(if $(DSI_CONSOLE),,tex_cache.c)) # debug console builds: stats timing takes the room of tex_cache.c
@@ -134,7 +135,7 @@ $(BUILD)/glue/%.o: $(ROOT)/%.c
 
 $(BUILD)/nds/%.itcm.o: $(ROOT)/%.c
 	@mkdir -p $(dir $@)
-	@$(CC) $(NDS_CFLAGS) -marm -O2 -MMD -MP -c -o $@ $< || (echo "FAIL: $<" && false)
+	@$(CC) $(NDS_CFLAGS) -marm -O2 -fno-tree-loop-distribute-patterns -MMD -MP -c -o $@ $< || (echo "FAIL: $<" && false)
 
 $(BUILD)/fp/%.itcm.o: $(LIBGCC) $(firstword $(MAKEFILE_LIST)) # the recipe weakens symbols
 	@mkdir -p $(dir $@)

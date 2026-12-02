@@ -570,9 +570,13 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         st->be->triangle(st->be->ctx, va, vb, vc);
         /* pass 2: TEXEL1's texture and coordinates, alpha k, over the same depth */
         const RdpTile *t1 = &st->rdp.tile[(st->tex_tile + 1) & 7];
-        GeVtx p[3] = {*va, *vb, *vc};
+        GeVtx p[3];
+        const GeVtx *pv[3] = {va, vb, vc};
         const uint32_t ix[3] = {a, b, c};
         for (int i = 0; i < 3; i++) {
+            /* field by field: a 14-byte struct copy is a call to memcpy in main RAM */
+            p[i].x = pv[i]->x, p[i].y = pv[i]->y, p[i].z = pv[i]->z;
+            p[i].r = pv[i]->r, p[i].g = pv[i]->g, p[i].b = pv[i]->b, p[i].a = pv[i]->a;
             p[i].s = tex_coord(st->vtx[ix[i]].v.s, st->tex_sc, t1->shifts, t1->uls);
             p[i].t = tex_coord(st->vtx[ix[i]].v.t, st->tex_tc, t1->shiftt, t1->ult);
         }
