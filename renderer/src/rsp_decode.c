@@ -18,6 +18,9 @@
 #include "rsp_priv.h"
 
 #define OPCODE(w0) ((uint8_t)((w0) >> 24))
+/* rare commands and debug probes: main RAM (DSi .twl section), the ITCM keeps the per-vertex/per-triangle code */
+extern void dsi_print(const char *s) __attribute__((weak));
+#define RSP_COLD __attribute__((section(".twl.rsp_cold"), noinline))
 
 uint32_t (*rsp_prof_clock)(void);
 static int rsp_run_inner(RspState *st, const Gfx *dl);
@@ -205,6 +208,9 @@ static void flush_depth(RspState *st) {
 /* DS fog for this triangle: z-buffered geometry with a fog render mode only (no-z draws sit on depth layers:
  * sky, HUD, text). The DS has one fog setting per frame: the first fogged triangle's. */
 static int flush_fog(RspState *st) {
+#ifdef RSP_NO_FOG
+    return 0;
+#endif
     if (!st->be->set_fog || !fog_poly_wants(st->geometry_mode, st->other_l)) return 0;
     if (!(st->geometry_mode & G_ZBUFFER) || !(st->other_l & Z_CMP)) return 0;
     if (!st->fog_sent) {
@@ -448,42 +454,8 @@ unsigned rsp_seg6_drop[4]; /* room, missing tex, alpha 0, drawn */
 #else
 #define SEG6_DROP(i) do { } while (0)
 #endif
-static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
-    a >>= 1, b >>= 1, c >>= 1; /* F3DEX2 indices are stored doubled */
-    if (a >= RSP_VTX_MAX || b >= RSP_VTX_MAX || c >= RSP_VTX_MAX) {
-        st->cnt.tris_oob++;
-        return;
-    }
-    if ((st->geometry_mode & G_CULL_BOTH) == G_CULL_BOTH) return;
-    if (st->portal_addr && rsp_portal_hit(st)) { /* textured from the off-screen target: its triangles instead */
-        if (!st->portal_drawn) flush_model(st), flush_depth(st), rsp_portal_draw(st, a, b, c);
-        return;
-    }
-    /* a pre-rendered room: the N64 paints the background over the room's opaque geometry (kept for its
-     * depth only); the DS orders by depth alone, so that geometry is left out */
-    if (st->in_room && st->bg_prev && !(st->other_l & FORCE_BL)) { SEG6_DROP(0); return; }
-    if (!st->tcache) {
-        flush_model(st);
-        flush_poly(st, 31, 0);
-        st->cnt.tris++;
-        st->be->triangle(st->be->ctx, &st->vtx[a].v, &st->vtx[b].v, &st->vtx[c].v);
-        return;
-    }
-    flush_tex(st); /* before shading: it picks the tile the texture coordinates follow */
-#ifndef RSP_DRAW_MISSING
-    if (st->tex_missing) { SEG6_DROP(1); return; }
-#endif
-    const GeVtx *va = shaded(st, a);
-    /* N64: only a blending render mode (FORCE_BL) makes the combiner alpha a transparency; otherwise the
-     * surface is opaque, and with G_FOG the shade alpha is the fog factor anyway */
-    int alpha31 = blend_uses_alpha(st) ? va->a >> 3 : 31;
-    if (!alpha31) { SEG6_DROP(2); return; } /* DS alpha 0 draws wireframe; the N64 polygon is invisible */
-    SEG6_DROP(3);
-    const GeVtx *vb = shaded(st, b), *vc = shaded(st, c);
-    flush_model(st);
-    flush_depth(st);
-    flush_poly(st, alpha31, flush_fog(st));
 #ifdef RSP_PICK_X /* debug probe: the triangles over pixel (RSP_PICK_X, RSP_PICK_Y), in draw order, every RSP_PICK_EVERY frames */
+RSP_COLD static void rsp_pick(RspState *st, const GeVtx *va, const GeVtx *vb, const GeVtx *vc, uint32_t a, int alpha31) {
 #ifndef RSP_PICK_EVERY
 #define RSP_PICK_EVERY 64
 #endif
@@ -516,6 +488,35 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
                 int ok = !rdp_tex_desc(&st->rdp, st->draw_tile, &d);
                 if (ok) sig = (uint32_t)tex_byte(d.addr) << 24 | (uint32_t)tex_byte(d.addr + 1) << 16 |
                               (uint32_t)tex_byte(d.addr + 2) << 8 | tex_byte(d.addr + 3);
+#ifdef RSP_PICK_SHORT
+                snprintf(b, sizeof b, "%d %04lx %dx%d d%d w%ld %02x%02x%02x", sHits, (unsigned long)(uint32_t)st->combine & 0xFFFF,
+                         ok ? d.width : 0, ok ? d.height : 0, st->depth_mode_sent, (long)(w >> 8), va->r, va->g, va->b);
+                dsi_print(b);
+#ifdef RSP_PICK_LIGHTS
+                if (sHits == RSP_PICK_LIGHTS) {
+                    const RspLights *L = &st->lights;
+                    const RspVtx *r = &st->vtx[a];
+                    snprintf(b, sizeof b, "n%d,%d,%d L%d am%02x%02x%02x", r->nx, r->ny, r->nz, L->count,
+                             L->slot[L->count].col[0], L->slot[L->count].col[1], L->slot[L->count].col[2]);
+                    dsi_print(b);
+                    {
+                        const int32_t *m = st->model[st->model_top];
+                        for (int i = 0; i < 4; i++) {
+                            snprintf(b, sizeof b, "m %ld %ld %ld", (long)(m[i * 4] >> 8), (long)(m[i * 4 + 1] >> 8),
+                                     (long)(m[i * 4 + 2] >> 8));
+                            dsi_print(b);
+                        }
+                    }
+                    for (int i = 0; i < L->count; i++) {
+                        snprintf(b, sizeof b, "l%02x%02x%02x %d,%d,%d k%ld,%ld,%ld", L->slot[i].col[0], L->slot[i].col[1],
+                                 L->slot[i].col[2], L->slot[i].dir[0], L->slot[i].dir[1], L->slot[i].dir[2],
+                                 (long)st->light_coeff[i][0], (long)st->light_coeff[i][1], (long)st->light_coeff[i][2]);
+                        dsi_print(b);
+                    }
+                }
+#endif
+                return;
+#endif
                 snprintf(b, sizeof b, "%d c%06lx%08lx L%08lx", sHits, (unsigned long)(st->combine >> 32) & 0xFFFFFF,
                          (unsigned long)(uint32_t)st->combine, (unsigned long)st->other_l);
                 dsi_print(b);
@@ -559,6 +560,45 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
             }
         }
     }
+}
+#endif
+static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
+    a >>= 1, b >>= 1, c >>= 1; /* F3DEX2 indices are stored doubled */
+    if (a >= RSP_VTX_MAX || b >= RSP_VTX_MAX || c >= RSP_VTX_MAX) {
+        st->cnt.tris_oob++;
+        return;
+    }
+    if ((st->geometry_mode & G_CULL_BOTH) == G_CULL_BOTH) return;
+    if (st->portal_addr && rsp_portal_hit(st)) { /* textured from the off-screen target: its triangles instead */
+        if (!st->portal_drawn) flush_model(st), flush_depth(st), rsp_portal_draw(st, a, b, c);
+        return;
+    }
+    /* a pre-rendered room: the N64 paints the background over the room's opaque geometry (kept for its
+     * depth only); the DS orders by depth alone, so that geometry is left out */
+    if (st->in_room && st->bg_prev && !(st->other_l & FORCE_BL)) { SEG6_DROP(0); return; }
+    if (!st->tcache) {
+        flush_model(st);
+        flush_poly(st, 31, 0);
+        st->cnt.tris++;
+        st->be->triangle(st->be->ctx, &st->vtx[a].v, &st->vtx[b].v, &st->vtx[c].v);
+        return;
+    }
+    flush_tex(st); /* before shading: it picks the tile the texture coordinates follow */
+#ifndef RSP_DRAW_MISSING
+    if (st->tex_missing) { SEG6_DROP(1); return; }
+#endif
+    const GeVtx *va = shaded(st, a);
+    /* N64: only a blending render mode (FORCE_BL) makes the combiner alpha a transparency; otherwise the
+     * surface is opaque, and with G_FOG the shade alpha is the fog factor anyway */
+    int alpha31 = blend_uses_alpha(st) ? va->a >> 3 : 31;
+    if (!alpha31) { SEG6_DROP(2); return; } /* DS alpha 0 draws wireframe; the N64 polygon is invisible */
+    SEG6_DROP(3);
+    const GeVtx *vb = shaded(st, b), *vc = shaded(st, c);
+    flush_model(st);
+    flush_depth(st);
+    flush_poly(st, alpha31, flush_fog(st));
+#ifdef RSP_PICK_X
+    rsp_pick(st, va, vb, vc, a, alpha31);
 #endif
     st->cnt.tris++;
 #ifdef RSP_TRI_LOG /* debug: state of triangles matching RSP_TRI_LOG_IF (an expression over st) */
@@ -688,7 +728,7 @@ static void pop_matrix(RspState *st, uint32_t w1) {
 }
 
 /* N64 viewport (quarter pixels, 320x240) -> DS pixels (256x192). */
-static void viewport(RspState *st, const Vp_t *vp) {
+RSP_COLD static void viewport(RspState *st, const Vp_t *vp) {
     int x0 = (vp->vtrans[0] - vp->vscale[0]) / 4;
     int y0 = (vp->vtrans[1] - vp->vscale[1]) / 4;
     int w = 2 * vp->vscale[0] / 4;
@@ -698,7 +738,7 @@ static void viewport(RspState *st, const Vp_t *vp) {
     st->be->set_viewport(st->be->ctx, x0 * 256 / 320, y0 * 192 / 240, w * 256 / 320, h * 192 / 240);
 }
 
-static void movemem(RspState *st, uint32_t w0, uint32_t w1) {
+RSP_COLD static void movemem(RspState *st, uint32_t w0, uint32_t w1) {
     uint32_t index = w0 & 0xFF;
     const void *src = resolve(st, w1);
     if (!src) return;

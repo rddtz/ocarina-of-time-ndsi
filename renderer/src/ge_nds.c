@@ -503,7 +503,7 @@ void ge_cpu_clip(const GeVtx *v, int32_t c[4]) {
 #ifdef RSP_PICK_X
 /* debug probe (RSP_PICK_X/Y): does this triangle, with the current matrices, cover DS pixel (px, py)? *w: its
  * clip W there (12-bit fraction, nearest vertex). Before any depth rewrite: the screen position is the same. */
-int ge_nds_pick(const GeVtx *a, const GeVtx *b, const GeVtx *c, int px, int py, int32_t *w) {
+GE_COLD int ge_nds_pick(const GeVtx *a, const GeVtx *b, const GeVtx *c, int px, int py, int32_t *w) {
     const GeVtx *v[3] = {a, b, c};
     int64_t x[3], y[3];
     int32_t wmin = INT32_MAX;
