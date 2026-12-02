@@ -225,17 +225,25 @@ void dsi_pace_init(void) {
     TIMER_CR(2) = TIMER_ENABLE | TIMER_DIV_1;
     rsp_prof_clock = prof_clock;
 }
-void dsi_pace(int rate) {
-    static u32 last;
-    if (rate < 1) rate = 1;
-    if (rate > 6) rate = 6;
+static u32 sPaceLast;
+/* wait until `n` retraces have passed since the last pace (n <= 0: no wait, frame skip catching up) */
+static void pace_n(int n) {
     extern void dsi_panel_scan(void);
     dsi_panel_scan(); /* touch panel taps between updates */
-    while ((u32)(sVBlanks - last) < (u32)rate) {
+    while ((int)(sVBlanks - sPaceLast) < n) {
         swiWaitForVBlank();
         dsi_panel_scan();
     }
-    last = sVBlanks;
+    sPaceLast = sVBlanks;
+}
+void dsi_pace(int rate) {
+    if (rate < 1) rate = 1;
+    if (rate > 6) rate = 6;
+    pace_n(rate);
+}
+/* frame skip (dsi_gfx.c): the update's budget is R_UPDATE_RATE minus the retraces the game is behind */
+void dsi_pace_budget(int n) {
+    pace_n(n);
 }
 unsigned dsi_vblank_count(void) {
     return sVBlanks;

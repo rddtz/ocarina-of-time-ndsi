@@ -20,6 +20,16 @@ static int update_rate(void) {
 
 static u32 sRenderTicks, sGameTicks; /* OSTime units (46.875 MHz) */
 
+/* Frame skip, as game/port/src/3ds_main.c (Port3ds_PaceFrame) does it on the Old 3DS: on the N64 a frame that
+ * takes too long slows the game down. While the game is more than half an update behind the N64's schedule (one
+ * update every R_UPDATE_RATE retraces), an update is not drawn: its logic and audio still run and the screen keeps
+ * the previous frame. Never two in a row, never a frame the game reads back (pause background capture), and the
+ * time owed is made up by not waiting for it (capped at two updates: a scene load is not made up with a burst of
+ * skipped frames). gDsiFrameSkip: 0 off (default), 1 on (dsi_main.c: sd:/oot/settings.txt frameskip=1). */
+extern int gDsiFrameSkip;
+static int sBehindVbl, sSkippedLast;
+static unsigned sDrawn; /* updates drawn, for the stats */
+
 #ifdef DSI_DIAG /* hardware test builds: where the ARM9 is (dsi_platform.c dsi_diag_vblank) */
 extern volatile unsigned char gDsiStage;
 extern volatile unsigned gDsiDiagFrames;
@@ -60,16 +70,45 @@ void PortGfx_RunTask(OSTask *task) {
     {
         static u64 sLastEnd;
         u64 t0 = osGetTime();
+        int rate = update_rate(), skip;
         if (sLastEnd) sGameTicks += (u32)(t0 - sLastEnd);
-        DSI_STAGE(20);
-        gfx_start_frame();
-        DSI_STAGE(30);
-        gfx_run((union Gfx *)task->t.data_ptr);
-        sRenderTicks += (u32)(osGetTime() - t0);
-        DSI_STAGE(40);
-        gfx_end_frame(); /* waits for VBlank */
+        if (rate < 1) rate = 1;
+        if (rate > 6) rate = 6;
+        skip = gDsiFrameSkip && !sSkippedLast && 2 * sBehindVbl > rate && !gfx_skip_blocked();
+#ifdef PORT_FREEZE_AT /* picture tests (pic.patch): the frame held on screen is always drawn */
+        {
+            extern u32 gPortFreezeSwaps(void);
+            if (gPortFreezeSwaps() + 1 == PORT_FREEZE_AT) skip = 0;
+        }
+#endif
+        sSkippedLast = skip;
+        if (!skip) {
+            DSI_STAGE(20);
+            gfx_start_frame();
+            DSI_STAGE(30);
+            gfx_run((union Gfx *)task->t.data_ptr);
+            sRenderTicks += (u32)(osGetTime() - t0);
+            DSI_STAGE(40);
+            gfx_end_frame(); /* waits for VBlank */
+            sDrawn++;
+        }
         DSI_STAGE(50);
-        dsi_pace(update_rate());
+        if (gDsiFrameSkip) {
+            extern void dsi_pace_budget(int n);
+            static unsigned sStartVbl; /* when this update started (the last pace's end) */
+            unsigned now;
+            dsi_pace_budget(rate - sBehindVbl);
+            now = dsi_vblank_count();
+            if (sLastEnd) {
+                sBehindVbl += (int)(now - sStartVbl) - rate;
+                if (sBehindVbl < 0) sBehindVbl = 0;
+                if (sBehindVbl > 2 * rate) sBehindVbl = 2 * rate;
+            }
+            sStartVbl = now;
+        } else {
+            dsi_pace(rate);
+            sBehindVbl = 0;
+        }
         DSI_STAGE(70);
         sLastEnd = osGetTime();
     }
@@ -120,6 +159,11 @@ void PortGfx_RunTask(OSTask *task) {
         unsigned sumVbl = vbl - sLastVbl, sumRender = sRenderTicks / 47 / 60, sumGame = sGameTicks / 47 / 60;
         PortDbgX("gfx frame", sFrames);
         PortDbgX(" vblanks/60 frames", sumVbl); /* 180 = full N64 speed (20 updates/s) */
+        {
+            static unsigned sDrawnLast;
+            PortDbgX(" drawn/60 frames", sDrawn - sDrawnLast); /* the others skipped (frame skip) */
+            sDrawnLast = sDrawn;
+        }
         PortDbgX(" render us/frame", sumRender);
         PortDbgX(" game us/frame", sumGame);
         sRenderTicks = sGameTicks = 0;
@@ -227,10 +271,13 @@ void PortGfx_RunTask(OSTask *task) {
             PortDbgX("SUM game us", sumGame);
 #ifdef DSI_SUM_PROF
             { /* benchmark: VBlanks over game frames 300..900 (60 VBlanks/s) */
-              static unsigned sB0, sB1;
+              static unsigned sB0, sB1, sD0, sD1; /* sD: frames drawn over the same 600 updates */
               if (sFrames >= 300 && !sB0) sB0 = vbl;
               if (sFrames >= 900 && !sB1) sB1 = vbl;
-              PortDbgX("BENCH vbl 300-900", sB1 ? sB1 - sB0 : 0); }
+              PortDbgX("BENCH vbl 300-900", sB1 ? sB1 - sB0 : 0);
+              if (sFrames >= 300 && !sD0) sD0 = sDrawn;
+              if (sFrames >= 900 && !sD1) sD1 = sDrawn;
+              PortDbgX("BENCH drawn 300-900", sD1 ? sD1 - sD0 : 0); }
 #endif
 #ifdef DSI_SUM_PROF
             { static const char *nm[7] = { "SUM vtx", "SUM tri", "SUM tex", "SUM mtx", "SUM list", "SUM shade", "SUM ge" };
