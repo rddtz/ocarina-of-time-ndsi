@@ -136,7 +136,7 @@ $(BUILD)/nds/%.itcm.o: $(ROOT)/%.c
 	@mkdir -p $(dir $@)
 	@$(CC) $(NDS_CFLAGS) -marm -O2 -MMD -MP -c -o $@ $< || (echo "FAIL: $<" && false)
 
-$(BUILD)/fp/%.itcm.o: $(LIBGCC)
+$(BUILD)/fp/%.itcm.o: $(LIBGCC) $(firstword $(MAKEFILE_LIST)) # the recipe weakens symbols
 	@mkdir -p $(dir $@)
 	cd $(dir $@) && $(DEVKITARM)/bin/arm-none-eabi-ar x $(LIBGCC) $*.o && \
 	  $(DEVKITARM)/bin/arm-none-eabi-objcopy -W __aeabi_i2f -W __floatsisf -W __aeabi_ui2f -W __floatunsisf \
