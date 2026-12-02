@@ -12,6 +12,12 @@
 #include "mtx_convert.h"
 
 #define FOG_D_MAX 0x7FFF /* largest 15-bit depth */
+#ifdef ARM9
+#include <nds.h>
+#define DIV64(n, d) div64((n), (d)) /* the hardware divider: fog_build divides about 300 times */
+#else
+#define DIV64(n, d) ((n) / (d))
+#endif
 
 int fog_poly_wants(uint32_t geometry_mode, uint32_t other_l) {
     if (!(geometry_mode & G_FOG)) return 0;
@@ -40,9 +46,11 @@ static void fog_map(const int32_t proj[16], FogMap *m) {
 
 /* N64 fog alpha at 15-bit W depth d */
 static int fog_alpha(const FogMap *m, int32_t d) {
-    int64_t w = ((int64_t)d << (9 + MTX_GE_CLIP_SHIFT)) >> 12;
+    int32_t w = (int32_t)(((int64_t)d << (9 + MTX_GE_CLIP_SHIFT)) >> 12); /* 15-bit d: under 2^17 */
     if (w < 1) w = 1;
-    int64_t ndc14 = (m->alpha * 0x4000 + m->beta * 0x4000 / w) >> 16; /* ndc_z * 0x4000 */
+    int64_t num = m->beta * 0x4000, an = num < 0 ? -num : num;
+    int64_t q = an >> 30 < w ? DIV64(num, w) : num / w; /* the divider's quotient is 32-bit */
+    int64_t ndc14 = (m->alpha * 0x4000 + q) >> 16; /* ndc_z * 0x4000 */
     int64_t a = ((ndc14 * m->fm) >> 14) + m->fo;
     return a < 0 ? 0 : a > 255 ? 255 : (int)a;
 }
