@@ -132,8 +132,16 @@ static int sPalQueued;
 
 /* A translucent pixel is not drawn over one left by a translucent polygon with the same polygon ID (the DS
  * avoids double blending). The N64 blends layer over layer (text over a translucent window), so each state
- * change takes the next ID. */
-static unsigned sPolyId;
+ * change takes the next ID. One counter over all 64 IDs made a HUD rect share its ID with whatever translucent
+ * world polygon lay under it (the second texture pass covers whole grounds): HUD digits lost strokes in some
+ * frames ("150" read ":50"). The IDs are split by kind: 0-47 world, 48-62 2D layers and rectangles, 63 every
+ * second texture pass (depth-equal over its own surface, never over HUD or world translucency). */
+#define POLY_ID_WORLD 48
+#define POLY_ID_2D 15
+#define POLY_ID_EQUAL 63
+static unsigned sPolyId, sPolyId2d;
+static int sPolyRect; /* the next poly_fmt is a rectangle's */
+static int sDepthMode;
 /* POLYGON_ATTR bits libnds does not name. The N64 clips at the far plane and draws polygons of any size; the
  * DS by default hides a whole polygon that crosses the far plane (bit 12 = 0) and 1-dot polygons behind
  * DISP_1DOT_DEPTH (bit 13 = 0). */
@@ -144,8 +152,13 @@ static int sPolyFog; /* POLY_FOG for the triangles that follow (set_poly_fog) */
 static int sPolyEqual; /* POLY_DEPTH_EQUAL for the triangles that follow (set_poly_equal) */
 static u32 poly_fmt(int mode, int alpha) {
     u32 cull = mode == GE_CULL_BACK ? POLY_CULL_BACK : mode == GE_CULL_FRONT ? POLY_CULL_FRONT : POLY_CULL_NONE;
-    sPolyId = (sPolyId + 1) & 63;
-    return POLY_ALPHA(alpha) | cull | POLY_ID(sPolyId) | POLY_FAR_CLIP | POLY_1DOT_SHOW | (sPolyFog ? POLY_FOG : 0) |
+    unsigned id;
+    if (sPolyEqual) id = POLY_ID_EQUAL;
+    else if (sPolyRect || sDepthMode == GE_DEPTH_FLAT)
+        id = POLY_ID_WORLD + (sPolyId2d = sPolyId2d + 1 < POLY_ID_2D ? sPolyId2d + 1 : 0);
+    else
+        id = sPolyId = sPolyId + 1 < POLY_ID_WORLD ? sPolyId + 1 : 0;
+    return POLY_ALPHA(alpha) | cull | POLY_ID(id) | POLY_FAR_CLIP | POLY_1DOT_SHOW | (sPolyFog ? POLY_FOG : 0) |
            (sPolyEqual ? POLY_DEPTH_EQUAL : 0);
 }
 
@@ -413,13 +426,17 @@ static inline void vertex(const GeVtx *v) {
  * test hijack of the SM64 DS port (Hydr8gon; sm64-DSi / Kuratius sm64, src/nds/nds_renderer.c): POS_TEST projects
  * the vertex with the current matrices, then it is sent as (1, 1, 1) through an identity modelview and the
  * projection diag(X', Y', Z', W'). Scaling X, Y, Z with W keeps the screen position. */
-static int sDepthMode;
 static int32_t sDepth;
 
 static void set_depth(void *ctx, int mode, int32_t d) {
     (void)ctx;
+    int flat = mode == GE_DEPTH_FLAT, was = sDepthMode == GE_DEPTH_FLAT;
     sDepthMode = mode;
     sDepth = d;
+    if (flat != was) { /* the polygon ID range changes (poly_fmt) */
+        ge_gx1(GX_POLYGON_ATTR, poly_fmt(sCull, sAlpha));
+        ge_gx1(GX_BEGIN_VTXS, GL_TRIANGLES);
+    }
 }
 
 /* DECAL lift: W' = W - DECAL_LIFT - W / 1024. W-buffer depth keeps 16 bits of the polygon's largest W, so a big
@@ -599,7 +616,9 @@ static void rect(void *ctx, const GeRect *r) {
     gx0(GX_MTX_IDENTITY);
     ge_gx1(GX_VIEWPORT, 0 | 0 << 8 | 255u << 16 | 191u << 24);
     int a = r->a >> 3;
+    sPolyRect = 1;
     ge_gx1(GX_POLYGON_ATTR, poly_fmt(GE_CULL_NONE, a ? a : 1));
+    sPolyRect = 0;
     ge_gx1(GX_BEGIN_VTXS, GL_QUAD);
     /* clip coordinates at depth W = r->z (W-buffer), hijacked as in triangle(). The GE maps x to
      * floor((X + W) * 128 / W) and y to floor((W - Y) * 96 / W): X = ceil(x * W / 128) - W lands exactly on
