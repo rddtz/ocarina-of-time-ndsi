@@ -12,6 +12,9 @@
 
 #define QUEUE_MAX 256
 
+/* once per frame or less: main RAM (DSi .twl section), the ITCM goes to per-vertex and per-sample code */
+#define GE_COLD __attribute__((section(".twl.ge_cold"), noinline))
+
 /* Geometry commands go through one emitter (ge_gx1, gx_vertex, gx_mtx4x4); nothing reads the GE back during a
  * frame (vertex positions for decals and layers come from cpu_clip, not POS_TEST).
  * Transport: GE registers written directly (default), or with GE_GX_DMA a RAM buffer that DMA feeds to the
@@ -251,7 +254,7 @@ static void map_lcd_banks(void) {
     }
 }
 
-void ge_nds_init(void) {
+GE_COLD void ge_nds_init(void) {
     map_texture_banks();
     /* A5I3 palette: 8 grays at palette offset 0 */
     vramSetBankE(VRAM_E_LCD);
@@ -293,7 +296,7 @@ int ge_nds_queue_dropped(void) {
 extern volatile int ge_nds_vblank_pending;
 extern int ge_nds_vblank_worker;
 void ge_nds_vblank_work(void);
-static void begin_frame(void *ctx) {
+GE_COLD static void begin_frame(void *ctx) {
     (void)ctx;
     while (ge_nds_vblank_pending) swiWaitForVBlank(); /* the last frame's uploads come first */
     ge_layer_begin_frame();
@@ -317,20 +320,20 @@ unsigned ge_nds_sync_line_take(void) {
 
 /* sCapture 1: capture the frame flushed next; 2: bank D is the capture target (LCD) */
 
-void ge_nds_capture_arm(void) {
+GE_COLD void ge_nds_capture_arm(void) {
     if (ge_nds_vram_banks == 4) sCapture = 1;
 }
 
-const uint16_t *ge_nds_capture_pixels(void) {
+GE_COLD const uint16_t *ge_nds_capture_pixels(void) {
     return sCapture == 2 && !(REG_DISPCAPCNT & DCAP_ENABLE) ? VRAM_D : 0;
 }
 
-void ge_nds_capture_release(void) {
+GE_COLD void ge_nds_capture_release(void) {
     if (sCapture == 2) vramSetBankD(VRAM_D_TEXTURE_SLOT3);
     sCapture = 0;
 }
 
-static void end_frame(void *ctx) {
+GE_COLD static void end_frame(void *ctx) {
     (void)ctx;
     {
         /* the GE is behind the CPU: counts of the part of the frame it has processed (stats only) */
@@ -357,7 +360,7 @@ static void end_frame(void *ctx) {
 }
 
 /* the frame flushed by end_frame reached the GE (its swap happens at this VBlank) */
-int ge_nds_frame_sent(void) {
+GE_COLD int ge_nds_frame_sent(void) {
     return gx_idle();
 }
 
@@ -383,7 +386,7 @@ void ge_nds_vblank_work(void) {
     }
 }
 
-static void set_viewport(void *ctx, int x, int y, int w, int h) {
+GE_COLD static void set_viewport(void *ctx, int x, int y, int w, int h) {
     (void)ctx;
     if (w <= 0 || h <= 0) return;
     sVp[0] = x, sVp[1] = y, sVp[2] = w, sVp[3] = h;
@@ -658,7 +661,7 @@ static void rect(void *ctx, const GeRect *r) {
     ge_gx1(GX_BEGIN_VTXS, GL_TRIANGLES);
 }
 
-static void set_clear(void *ctx, uint8_t r, uint8_t g, uint8_t b) {
+GE_COLD static void set_clear(void *ctx, uint8_t r, uint8_t g, uint8_t b) {
     (void)ctx;
     glClearColor(r >> 3, g >> 3, b >> 3, 31); /* applies from the next frame */
 }
