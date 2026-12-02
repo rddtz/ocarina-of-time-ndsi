@@ -388,7 +388,7 @@ static inline uint32_t rgba_word(const uint8_t c[4]) {
 
 /* compiled combiners by their inputs: the same few states (combine, prim, env) come back every frame, a copy is
  * cheaper than cc_compile. Direct-mapped, in main RAM. */
-#define PROG_CACHE 64
+#define PROG_CACHE 512
 static struct {
     uint64_t combine;
     uint32_t prim, env;

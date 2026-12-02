@@ -62,9 +62,9 @@ CcMemo *cc_memo_slot(CcMemo *table, unsigned n, uint64_t combine, int two, const
 static int two_pass_alpha_eval(uint64_t combine, int two, const CcInputs *in);
 
 int cc_two_pass_alpha(uint64_t combine, int two, const CcInputs *in) {
-    static CcMemo sMemo[32];
+    static CcMemo sMemo[512];
     int hit;
-    CcMemo *m = cc_memo_slot(sMemo, 32, combine, two, in, &hit);
+    CcMemo *m = cc_memo_slot(sMemo, 512, combine, two, in, &hit);
     if (!hit) m->value = (int16_t)two_pass_alpha_eval(combine, two, in), m->valid = 1;
     return m->value;
 }

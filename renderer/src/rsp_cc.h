@@ -22,7 +22,9 @@ typedef struct {
     uint8_t op[2][4], ri[2][4][4], out_k[2][4];
     uint8_t first; /* cc_run: the first cycle to evaluate (1: the first cycle is constant, preset in reg[4-7]) */
     uint8_t konst; /* cc_run: the result is out_word whatever the inputs */
+    uint8_t fast;  /* cc_run: every channel is its shade channel or a constant: (shade & fast_mask) | fast_or */
     uint32_t out_word;
+    uint32_t fast_mask, fast_or;
 } CcProg;
 enum { CC_OP_CONST = 0, CC_OP_COPY, CC_OP_MUL, CC_OP_LERP };
 

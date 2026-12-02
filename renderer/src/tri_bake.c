@@ -84,9 +84,9 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
             return 0;
     }
     /* almost every state needs no bake: that answer is remembered, the combiner compiled only to bake */
-    static CcMemo sNeed[64];
+    static CcMemo sNeed[512];
     int known;
-    CcMemo *nm = cc_memo_slot(sNeed, 64, st->combine, two, &in, &known);
+    CcMemo *nm = cc_memo_slot(sNeed, 512, st->combine, two, &in, &known);
     if (known && !nm->value) return 0;
     /* a known bake is compiled only when the cache misses (the bake is usually cached already) */
     static CcProg prog;

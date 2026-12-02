@@ -3,6 +3,14 @@
 #include "n64_gbi.h"
 #include <string.h>
 
+/* used per state or per baked texel (tri_bake.c, cc_analyze.c, rect_bake.c), not per vertex: main RAM (DSi .twl
+ * section), the ITCM keeps cc_run_word and cc_compile */
+#ifdef __NDS__
+#define CC_COLD __attribute__((section(".twl.cc_cold"), noinline))
+#else
+#define CC_COLD
+#endif
+
 #define F(v, sh, n) ((int)(((v) >> (sh)) & ((1u << (n)) - 1)))
 
 typedef struct {
@@ -149,6 +157,47 @@ void cc_compile(uint64_t combine, int two_cycle, const CcInputs *in, CcProg *p) 
     p->konst = (uint8_t)cl;
     p->out_word = 0;
     for (int ch = 0; ch < 4; ch++) p->out_word |= (uint32_t)p->out_k[p->two_cycle][ch] << (ch * 8);
+    /* fast form: each result channel is a constant or a copy of the same shade channel, through the cycles
+     * (cc_run_word gives exactly the same bytes: COPY returns the register, CONST its value) */
+    p->fast = 1, p->fast_mask = 0, p->fast_or = 0;
+    for (int ch = 0; ch < 4 && p->fast; ch++) {
+        int n = p->two_cycle, c = ch, src = -1; /* src: shade channel, or -1 with konst value */
+        unsigned kv = 0;
+        for (;;) {
+            unsigned op = p->op[n][c];
+            if (op == CC_OP_CONST) {
+                kv = p->out_k[n][c];
+                break;
+            }
+            if (op != CC_OP_COPY) {
+                p->fast = 0;
+                break;
+            }
+            unsigned ix = p->ri[n][c][0];
+            if (ix < 4) {
+                src = (int)ix;
+                break;
+            }
+            if (ix < 8 && n == 1 && !p->first) { /* COMBINED: the first cycle's channel */
+                n = 0, c = (int)ix - 4;
+                continue;
+            }
+            if (ix < 8 && p->two_cycle && !p->first) { /* the first cycle reading COMBINED: last run's value */
+                p->fast = 0;
+                break;
+            }
+            if (ix < 40) { /* a constant register: COMBINED preset or one-cycle 0, or a constant cell */
+                kv = p->reg[ix];
+                break;
+            }
+            p->fast = 0; /* a texel register */
+            break;
+        }
+        if (!p->fast) break;
+        if (src >= 0 && src != ch) p->fast = 0;
+        else if (src >= 0) p->fast_mask |= 0xFFu << (ch * 8);
+        else p->fast_or |= kv << (ch * 8);
+    }
 }
 
 void cc_compile_tex(uint64_t combine, int two_cycle, const CcInputs *in, CcProg *p) {
@@ -175,7 +224,7 @@ static inline uint32_t run_cycle(const CcProg *p, int n) {
 }
 
 uint32_t cc_run_word(CcProg *p, uint32_t shade) {
-    if (p->konst) return p->out_word;
+    if (p->fast) return (shade & p->fast_mask) | p->fast_or;
     uint32_t *w = (uint32_t *)(void *)p->reg;
     w[0] = shade;
     if (!p->two_cycle) return run_cycle(p, 0);
@@ -183,19 +232,19 @@ uint32_t cc_run_word(CcProg *p, uint32_t shade) {
     return run_cycle(p, 1);
 }
 
-uint32_t cc_run_tex(CcProg *p, uint32_t shade, uint32_t tex0, uint32_t tex1) {
+CC_COLD uint32_t cc_run_tex(CcProg *p, uint32_t shade, uint32_t tex0, uint32_t tex1) {
     uint32_t *w = (uint32_t *)(void *)p->reg;
     w[10] = tex0, w[11] = tex1;
     return cc_run_word(p, shade);
 }
 
-void cc_run(CcProg *p, const uint8_t shade[4], uint8_t out_rgba[4]) {
+CC_COLD void cc_run(CcProg *p, const uint8_t shade[4], uint8_t out_rgba[4]) {
     uint32_t o = cc_run_word(p, (uint32_t)shade[0] | (uint32_t)shade[1] << 8 | (uint32_t)shade[2] << 16 |
                                     (uint32_t)shade[3] << 24);
     for (int ch = 0; ch < 4; ch++) out_rgba[ch] = (uint8_t)(o >> (ch * 8));
 }
 
-void cc_eval(uint64_t combine, int two_cycle, const CcInputs *in, uint8_t out_rgba[4]) {
+CC_COLD void cc_eval(uint64_t combine, int two_cycle, const CcInputs *in, uint8_t out_rgba[4]) {
     CcProg p;
     cc_compile(combine, two_cycle, in, &p);
     cc_run(&p, in->shade, out_rgba);
@@ -244,7 +293,7 @@ int cc_color_reads_texel(uint64_t combine, int two_cycle) {
     return 0;
 }
 
-int cc_uses_texture(uint64_t combine, int two_cycle) {
+CC_COLD int cc_uses_texture(uint64_t combine, int two_cycle) {
     for (int n = 0; n <= two_cycle; n++) {
         CcCycle k;
         unpack(combine, n, &k);
