@@ -17,6 +17,9 @@ extern void ge_cpu_clip(const GeVtx *v, int32_t c[4]) __attribute__((weak));
 #define PORTAL_RESERVE 128 /* layers (W units) for Link's depth in front of the preview */
 
 void rsp_portal_cimg(RspState *st, uint32_t w0, uint32_t w1) {
+#ifdef RSP_NO_PORTAL /* test switch: no Link preview (the Equipment page strips show the image memory as it is) */
+    return;
+#endif
     if (!ge_portal_begin || !ge_portal_draw || !ge_cpu_clip) return;
     uint32_t w = (w0 & 0xFFF) + 1;
     if (w < SCREEN_W) {

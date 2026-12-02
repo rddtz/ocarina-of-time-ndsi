@@ -179,8 +179,12 @@ s8 gPortCamX = 0, gPortCamY = 0;
 u16 PortZBuf_Read(s32 x, s32 y) { (void)x; (void)y; return 0xFFFC; } /* far plane */
 /* PreRender framebuffer save (pause background): a DS display capture (renderer/src/gfx_nds.c) */
 void Port3ds_CaptureFrame5551(void *dst) {
+#ifdef DSI_NO_CAPTURE /* test switch: no display capture (pause background left undrawn) */
+    (void)dst;
+#else
     extern void gfx_capture_request(const void *dst, unsigned bytes);
     gfx_capture_request(dst, 320 * 240 * 2);
+#endif
 }
 void PortOverlayStatics_Reset(uintptr_t vromStart) { (void)vromStart; } /* overlay .data reset: later */
 /* DMA destinations and rewritten buffers (font glyph slots reuse the same addresses per message) */
