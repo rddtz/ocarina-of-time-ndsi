@@ -523,6 +523,10 @@ static int depth_rewrite(int32_t c[3][4]) {
 
 static void triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c) {
     (void)ctx;
+    if (ge_portal_rec) { /* an off-screen target: kept for ge_portal_draw */
+        ge_portal_record(a, b, c, sCull, sAlpha, sPolyEqual);
+        return;
+    }
     if (sDepthMode == GE_DEPTH_GAME) {
         vertex(a);
         vertex(b);
@@ -574,10 +578,12 @@ static void pal_upload(void *ctx, uint32_t pal_off, const void *data, uint32_t b
     sPalQueued++;
 }
 
+uint32_t ge_nds_texparam, ge_nds_pltt; /* the texture bound last (ge_portal.c) */
 static void bind_texture(void *ctx, const GeTex *t) {
     (void)ctx;
     if (!t) {
         ge_gx1(GX_TEXIMAGE_PARAM, 0);
+        ge_nds_texparam = 0;
     } else {
         u32 f = (t->vram_off >> 3) | ((u32)t->log_w << 20) | ((u32)t->log_h << 23) | ((u32)t->format << 26) |
                 TEXGEN_TEXCOORD;
@@ -588,6 +594,7 @@ static void bind_texture(void *ctx, const GeTex *t) {
         if (t->color0_transparent) f |= GL_TEXTURE_COLOR0_TRANSPARENT;
         ge_gx1(GX_TEXIMAGE_PARAM, f);
         ge_gx1(GX_PLTT_BASE, t->pal_off >> 4);
+        ge_nds_texparam = f, ge_nds_pltt = t->pal_off >> 4;
     }
     ge_gx1(GX_BEGIN_VTXS, GL_TRIANGLES);
 }

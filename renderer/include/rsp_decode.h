@@ -106,6 +106,11 @@ typedef struct {
     const uint8_t *cap_addr;
     uint32_t cap_bytes, cap_rects;
     const GeTex *cap_tex;
+    /* off-screen target (G_SETCIMG narrower than the screen: the pause screen's Link preview, rsp_portal.c):
+     * its triangles are kept by the backend, drawn where triangles textured from [portal_addr, +w*h*2) are */
+    const uint8_t *portal_addr;
+    uint16_t portal_w, portal_h;
+    uint8_t portal_rec, portal_drawn;
     RspCounters cnt;
 } RspState;
 
@@ -114,5 +119,9 @@ int rsp_run(RspState *st, const Gfx *dl);
 void rsp_set_tex_cache(RspState *st, struct TexCache *c);
 void *rsp_resolve_simple(uint32_t w1, const uintptr_t seg[16]);
 void *rsp_resolve_dsi(uint32_t w1, const uintptr_t seg[16]);
+/* rsp_portal.c */
+void rsp_portal_cimg(RspState *st, uint32_t w0, uint32_t w1);
+int rsp_portal_hit(const RspState *st);
+void rsp_portal_draw(RspState *st, uint32_t a, uint32_t b, uint32_t c);
 
 #endif

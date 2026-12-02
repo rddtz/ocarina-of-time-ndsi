@@ -155,4 +155,5 @@ void ge_layer_triangle(const GeVtx *const v[3], int32_t depth) {
 
 void ge_layer_begin_frame(void) {
     sLayerPieces = 0;
+    ge_portal_rec = 0; /* a target the last frame did not leave */
 }

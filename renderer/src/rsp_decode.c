@@ -471,6 +471,10 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         return;
     }
     if ((st->geometry_mode & G_CULL_BOTH) == G_CULL_BOTH) return;
+    if (st->portal_addr && rsp_portal_hit(st)) { /* textured from the off-screen target: its triangles instead */
+        if (!st->portal_drawn) flush_model(st), flush_depth(st), rsp_portal_draw(st, a, b, c);
+        return;
+    }
     /* a pre-rendered room: the N64 paints the background over the room's opaque geometry (kept for its
      * depth only); the DS orders by depth alone, so that geometry is left out */
     if (st->in_room && st->bg_prev && !(st->other_l & FORCE_BL)) { SEG6_DROP(0); return; }
@@ -678,7 +682,7 @@ static void draw_cap_rect(RspState *st, GeRect *r, int flip, uint32_t h1, uint32
 }
 
 static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip, uint32_t h1, uint32_t h2) {
-    if (!st->tcache || !st->be->rect) return;
+    if (!st->tcache || !st->be->rect || st->portal_rec) return;
     uint32_t lrx = (w0 >> 12) & 0xFFF, lry = w0 & 0xFFF, ulx = (w1 >> 12) & 0xFFF, uly = w1 & 0xFFF;
     uint32_t cyc = cycle_type(st);
     if (cyc == G_CYC_COPY || cyc == G_CYC_FILL) lrx += 4, lry += 4; /* inclusive lower-right */
@@ -847,6 +851,7 @@ static void viewport(RspState *st, const Vp_t *vp) {
     int w = 2 * vp->vscale[0] / 4;
     int h = 2 * vp->vscale[1] / 4;
     if (h < 0) h = -h;
+    if (st->portal_rec) st->portal_w = (uint16_t)w, st->portal_h = (uint16_t)h;
     st->be->set_viewport(st->be->ctx, x0 * 256 / 320, y0 * 192 / 240, w * 256 / 320, h * 192 / 240);
 }
 
@@ -948,6 +953,7 @@ static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
         }
         case G_SETCIMG:
             st->cimg = w1;
+            rsp_portal_cimg(st, w0, w1);
             return 1;
         case G_SETZIMG:
             st->zimg = w1;
@@ -998,6 +1004,7 @@ int rsp_run(RspState *st, const Gfx *dl) {
     st->bg_prev = st->bg_now, st->bg_now = 0, st->in_room = 0, st->in_sky = 0, st->room_seen = 0;
     st->zseen = 0, st->sky_layer = 0, st->ovl_layer = 0;
     st->fog_sent = 0;
+    st->portal_addr = 0, st->portal_rec = 0;
     PROF_BEGIN();
     int r = rsp_run_inner(st, dl);
     PROF_END(st, PROF_DL);

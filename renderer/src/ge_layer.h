@@ -17,4 +17,11 @@ void ge_cpu_clip(const GeVtx *v, int32_t c[4]);
 void ge_layer_begin_frame(void);
 void ge_layer_triangle(const GeVtx *const v[3], int32_t depth);
 
+/* ge_portal.c: an off-screen render target (the pause screen's Link preview). While ge_portal_rec, triangles
+ * are kept with their clip coordinates instead of drawn; ge_portal_draw draws them where that target's
+ * texture shows. */
+extern int ge_portal_rec;
+extern uint32_t ge_nds_texparam, ge_nds_pltt;
+void ge_portal_record(const GeVtx *a, const GeVtx *b, const GeVtx *c, int cull, int alpha31, int equal);
+
 #endif
