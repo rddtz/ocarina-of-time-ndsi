@@ -26,6 +26,7 @@ typedef struct {
     struct {
         uint16_t count; /* 0: none */
         uint32_t hash;
+        const uint8_t *src;
     } tlut_load[16]; /* the LOADTLUT that starts at palette slice i, while no later load overlaps it */
 } RdpTex;
 

@@ -89,6 +89,14 @@ void rdp_load_tlut(RdpTex *t, uint32_t w0, uint32_t w1) {
     const uint8_t *s = t->img;
     if (!s) return;
     if (dest + count > 256) count = 256 - dest;
+    unsigned m = (((uintptr_t)s >> 3) ^ (dest >> 4)) & (TLUT_MEMO - 1);
+    int memo = sTlutMemo[m].src == s && sTlutMemo[m].count == count && sTlutMemo[m].dest == dest;
+    if (++t->tlut_gen == 0) t->tlut_gen = 1;
+    /* the same load again (the record of the last load here is this source, nothing overwrote it since, and the
+     * memo says the source is unchanged): the entries are already there */
+    if (memo && !(dest & 15) && t->tlut_load[dest >> 4].count == count && t->tlut_load[dest >> 4].src == s &&
+        t->tlut_load[dest >> 4].hash == sTlutMemo[m].hash)
+        return;
     if (tex_swap64 && !((uintptr_t)s & 1)) {
         /* N64 halfword i (bytes 2i, 2i+1 at address ^ 7) is the little-endian halfword at (s + 2i) ^ 6: from an
          * aligned source, entries 4k..4k+3 are the two words of doubleword k, halves swapped */
@@ -107,12 +115,10 @@ void rdp_load_tlut(RdpTex *t, uint32_t w0, uint32_t w1) {
     } else {
         for (uint32_t i = 0; i < count; i++) t->tlut[dest + i] = (uint16_t)((tex_byte(s + i * 2) << 8) | tex_byte(s + i * 2 + 1));
     }
-    if (++t->tlut_gen == 0) t->tlut_gen = 1;
 
     /* hash of the loaded entries, as tex_cache would compute it over them */
     uint32_t h;
-    unsigned m = (((uintptr_t)s >> 3) ^ (dest >> 4)) & (TLUT_MEMO - 1);
-    if (sTlutMemo[m].src == s && sTlutMemo[m].count == count && sTlutMemo[m].dest == dest) {
+    if (memo) {
         h = sTlutMemo[m].hash;
     } else {
         h = 2166136261u;
@@ -125,7 +131,8 @@ void rdp_load_tlut(RdpTex *t, uint32_t w0, uint32_t w1) {
     for (uint32_t i = 0; i < 16; i++)
         if (t->tlut_load[i].count && i * 16 < dest + count && dest < i * 16 + t->tlut_load[i].count)
             t->tlut_load[i].count = 0;
-    if (!(dest & 15)) t->tlut_load[dest >> 4].count = (uint16_t)count, t->tlut_load[dest >> 4].hash = h;
+    if (!(dest & 15))
+        t->tlut_load[dest >> 4].count = (uint16_t)count, t->tlut_load[dest >> 4].hash = h, t->tlut_load[dest >> 4].src = s;
 }
 
 int rdp_tex_desc(const RdpTex *t, int tile, TexDesc *out) {
