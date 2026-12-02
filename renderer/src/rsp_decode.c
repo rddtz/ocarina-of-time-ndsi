@@ -17,6 +17,7 @@
 #include "bg_rect.h"
 #include "rsp_priv.h"
 #include "rsp_texgen.h"
+#include "rsp_rebase.h"
 
 #define OPCODE(w0) ((uint8_t)((w0) >> 24))
 /* rare commands and debug probes: main RAM (DSi .twl section), the ITCM keeps the per-vertex/per-triangle code */
@@ -60,6 +61,8 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
     }
     const Vtx *src = resolve(st, w1);
     if (!src) return;
+    /* the slots of the last load: a modelview change right after it makes them a seam (rsp_rebase.c) */
+    st->pend_lo = (uint8_t)(end - n), st->pend_n = (uint8_t)n;
     int lighting = (st->geometry_mode & G_LIGHTING) != 0;
     if (lighting && st->lights_dirty) {
         light_prepare(&st->lights, st->model[st->model_top], st->light_coeff);
@@ -717,11 +720,15 @@ static void matrix(RspState *st, uint32_t w0, uint32_t w1) {
         st->model_dirty = 1;
         st->lights_dirty = 1;
     }
+    int32_t old[16];
+    int rebase = !(p & G_MTX_PROJECTION) && st->pend_n;
+    if (rebase) memcpy(old, dst, sizeof old);
     if (p & G_MTX_LOAD) {
         memcpy(dst, m, sizeof(m));
     } else {
         mtx_mul(m, dst, dst); /* N64: new = M * current */
     }
+    if (rebase) rsp_seam(st, old);
     if (p & G_MTX_PROJECTION) {
         int32_t g[16];
         mtx_ge_proj(st->proj, g);
@@ -906,6 +913,7 @@ int rsp_run(RspState *st, const Gfx *dl) {
     st->zseen = 0, st->sky_layer = 0, st->ovl_layer = 0;
     st->fog_sent = 0;
     memset(st->lookat, 0, sizeof st->lookat); /* the LookAt does not carry over to the next frame (gfx_pc.c) */
+    st->pend_n = 0;
     st->portal_addr = 0, st->portal_rec = 0;
     PROF_BEGIN();
     int r = rsp_run_inner(st, dl);
@@ -953,6 +961,7 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
                 break;
             case G_MTX: {
                 PROF_BEGIN();
+                if (OPCODE(pc[-2].words.w0) != G_VTX) st->pend_n = 0; /* a seam: G_VTX, then G_MTX */
                 matrix(st, w0, w1);
                 PROF_END(st, PROF_MTX);
                 break;

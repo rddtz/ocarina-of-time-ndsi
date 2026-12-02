@@ -112,6 +112,7 @@ typedef struct {
     uint16_t portal_w, portal_h;
     uint8_t portal_rec, portal_drawn;
     RspCounters cnt;
+    uint8_t pend_lo, pend_n;     /* the slots of the last G_VTX (skeleton seams, rsp_rebase.c) */
     int8_t lookat[2][3];         /* G_MV_LOOKATX / Y directions (G_TEXTURE_GEN), 0 until the game loads one; last:
                                   * the hot fields keep their offsets */
 } RspState;
