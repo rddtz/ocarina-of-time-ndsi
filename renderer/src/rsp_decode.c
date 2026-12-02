@@ -16,6 +16,7 @@
 #include "rect_bake.h"
 #include "bg_rect.h"
 #include "rsp_priv.h"
+#include "rsp_texgen.h"
 
 #define OPCODE(w0) ((uint8_t)((w0) >> 24))
 /* rare commands and debug probes: main RAM (DSi .twl section), the ITCM keeps the per-vertex/per-triangle code */
@@ -93,6 +94,7 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
             }
             o[2] = cn;
         }
+        if (lighting && (st->geometry_mode & G_TEXTURE_GEN)) rsp_texgen(st, &st->vtx[end - n], n);
         return;
     }
     for (uint32_t i = 0; i < n; i++, d++) {
@@ -119,6 +121,7 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
         }
         d->v.r = r, d->v.g = g, d->v.b = b;
     }
+    if (lighting && (st->geometry_mode & G_TEXTURE_GEN)) rsp_texgen(st, &st->vtx[end - n], n);
 }
 
 static int cull_mode(uint32_t gm) {
@@ -738,7 +741,7 @@ RSP_COLD static void viewport(RspState *st, const Vp_t *vp) {
     st->be->set_viewport(st->be->ctx, x0 * 256 / 320, y0 * 192 / 240, w * 256 / 320, h * 192 / 240);
 }
 
-RSP_COLD static void movemem(RspState *st, uint32_t w0, uint32_t w1) {
+static void movemem(RspState *st, uint32_t w0, uint32_t w1) {
     uint32_t index = w0 & 0xFF;
     const void *src = resolve(st, w1);
     if (!src) return;
@@ -755,6 +758,9 @@ RSP_COLD static void movemem(RspState *st, uint32_t w0, uint32_t w1) {
                     st->lights.slot[slot].dir[k] = l->dir[k];
                 }
                 st->lights_dirty = 1;
+            } else if (slot >= -2) { /* G_MVO_LOOKATX / G_MVO_LOOKATY (G_TEXTURE_GEN) */
+                const Light_t *l = src;
+                for (int k = 0; k < 3; k++) st->lookat[slot + 2][k] = l->dir[k];
             }
             break;
         }
@@ -887,6 +893,7 @@ int rsp_run(RspState *st, const Gfx *dl) {
     st->bg_prev = st->bg_now, st->bg_now = 0, st->in_room = 0, st->in_sky = 0, st->room_seen = 0;
     st->zseen = 0, st->sky_layer = 0, st->ovl_layer = 0;
     st->fog_sent = 0;
+    memset(st->lookat, 0, sizeof st->lookat); /* the LookAt does not carry over to the next frame (gfx_pc.c) */
     st->portal_addr = 0, st->portal_rec = 0;
     PROF_BEGIN();
     int r = rsp_run_inner(st, dl);
