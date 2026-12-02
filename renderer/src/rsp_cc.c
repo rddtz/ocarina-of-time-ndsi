@@ -120,12 +120,35 @@ void cc_compile(uint64_t combine, int two_cycle, const CcInputs *in, CcProg *p) 
                 p->op[n][ch] = CC_OP_CONST;
                 p->out_k[n][ch] = lerp(v[0], v[1], v[2], v[3]);
             } else if (kd[1] == CC_CONST && !v[1] && kd[3] == CC_CONST && !v[3]) {
-                /* (a - 0) * c + 0: exact as lerp, no clamp needed */
-                p->op[n][ch] = kd[2] == CC_CONST && v[2] == 255 ? CC_OP_COPY : CC_OP_MUL;
+                /* (a - 0) * c + 0: exact as lerp, no clamp needed; x * 255 rounds back to x, x * 0 to 0 */
+                if ((kd[0] == CC_CONST && !v[0]) || (kd[2] == CC_CONST && !v[2])) {
+                    p->op[n][ch] = CC_OP_CONST;
+                } else if (kd[2] == CC_CONST && v[2] == 255) {
+                    p->op[n][ch] = CC_OP_COPY;
+                } else if (kd[0] == CC_CONST && v[0] == 255) {
+                    p->op[n][ch] = CC_OP_COPY;
+                    p->ri[n][ch][0] = ix[2];
+                } else {
+                    p->op[n][ch] = CC_OP_MUL;
+                }
             } else {
                 p->op[n][ch] = CC_OP_LERP;
             }
         }
+    /* constant cycles: a constant first cycle is preset as COMBINED, a constant last cycle is the result */
+    int c0 = 1, cl = 1;
+    for (int ch = 0; ch < 4; ch++) {
+        c0 &= p->op[0][ch] == CC_OP_CONST;
+        cl &= p->op[p->two_cycle][ch] == CC_OP_CONST;
+    }
+    p->first = 0;
+    if (p->two_cycle && c0) {
+        for (int ch = 0; ch < 4; ch++) p->reg[4 + ch] = p->out_k[0][ch];
+        p->first = 1;
+    }
+    p->konst = (uint8_t)cl;
+    p->out_word = 0;
+    for (int ch = 0; ch < 4; ch++) p->out_word |= (uint32_t)p->out_k[p->two_cycle][ch] << (ch * 8);
 }
 
 void cc_compile_tex(uint64_t combine, int two_cycle, const CcInputs *in, CcProg *p) {
@@ -134,33 +157,29 @@ void cc_compile_tex(uint64_t combine, int two_cycle, const CcInputs *in, CcProg 
     sTexRegs = 0;
 }
 
+static inline uint32_t run_ch(const uint8_t *r, unsigned op, const uint8_t *i, unsigned k) {
+    if (op == CC_OP_MUL) {
+        unsigned u = (unsigned)r[i[0]] * r[i[2]] + 127u;
+        return (u + (u >> 8) + 1u) >> 8;
+    }
+    if (op == CC_OP_CONST) return k;
+    if (op == CC_OP_COPY) return r[i[0]];
+    return lerp(r[i[0]], r[i[1]], r[i[2]], r[i[3]]);
+}
+
 static inline uint32_t run_cycle(const CcProg *p, int n) {
     const uint8_t *r = p->reg;
-    uint32_t out = 0;
-    for (int ch = 0; ch < 4; ch++) {
-        const uint8_t *i = p->ri[n][ch];
-        uint32_t v;
-        switch (p->op[n][ch]) {
-            case CC_OP_CONST: v = p->out_k[n][ch]; break;
-            case CC_OP_COPY: v = r[i[0]]; break;
-            case CC_OP_MUL: {
-                unsigned u = (unsigned)r[i[0]] * r[i[2]] + 127u;
-                v = (u + (u >> 8) + 1u) >> 8;
-                break;
-            }
-            default: v = lerp(r[i[0]], r[i[1]], r[i[2]], r[i[3]]); break;
-        }
-        out |= v << (ch * 8);
-    }
-    return out;
+    return run_ch(r, p->op[n][0], p->ri[n][0], p->out_k[n][0]) | run_ch(r, p->op[n][1], p->ri[n][1], p->out_k[n][1]) << 8 |
+           run_ch(r, p->op[n][2], p->ri[n][2], p->out_k[n][2]) << 16 |
+           run_ch(r, p->op[n][3], p->ri[n][3], p->out_k[n][3]) << 24;
 }
 
 uint32_t cc_run_word(CcProg *p, uint32_t shade) {
+    if (p->konst) return p->out_word;
     uint32_t *w = (uint32_t *)(void *)p->reg;
     w[0] = shade;
-    uint32_t out = run_cycle(p, 0);
-    if (!p->two_cycle) return out;
-    w[1] = out;
+    if (!p->two_cycle) return run_cycle(p, 0);
+    if (!p->first) w[1] = run_cycle(p, 0);
     return run_cycle(p, 1);
 }
 

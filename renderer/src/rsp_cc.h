@@ -20,6 +20,9 @@ typedef struct {
      * (CC_OP_*) and its slots as reg indices; a constant channel keeps its value in out_k */
     uint8_t reg[48] __attribute__((aligned(4)));
     uint8_t op[2][4], ri[2][4][4], out_k[2][4];
+    uint8_t first; /* cc_run: the first cycle to evaluate (1: the first cycle is constant, preset in reg[4-7]) */
+    uint8_t konst; /* cc_run: the result is out_word whatever the inputs */
+    uint32_t out_word;
 } CcProg;
 enum { CC_OP_CONST = 0, CC_OP_COPY, CC_OP_MUL, CC_OP_LERP };
 
