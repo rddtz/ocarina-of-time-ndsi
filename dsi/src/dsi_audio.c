@@ -20,6 +20,7 @@ static u32 sWritten; /* samples written since start (absolute) */
 static int sStarted;
 u32 gDsiAudioUnderruns, gDsiAudioDrops, gDsiAudioCycles;
 u32 gDsiAudioPeak; /* debug: largest |sample| submitted since the last stats line */
+u32 gPortAudioSpMin; /* DSI_AUDIO_PROF: lowest stack pointer at an audio task (audio_microcode.c) */
 u32 gDsiAudioSamples; /* debug: samples submitted since the last stats line */
 
 /* 3DS pump bookkeeping that Port3ds_PumpAudio (ultra_shims.c) reads and writes */

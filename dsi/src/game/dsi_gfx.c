@@ -233,6 +233,11 @@ void PortGfx_RunTask(OSTask *task) {
                 {
                     extern unsigned dsi_stack_free(void);
                     PortDbgX(" dtcm stack free", dsi_stack_free());
+                    {
+                        extern u32 gPortAudioSpMin;
+                        extern u8 *const gPortDmemDtcmEnd;
+                        PortDbgX(" audio sp - dmem end", gPortAudioSpMin - (u32)gPortDmemDtcmEnd);
+                    }
                 }
                 gDsiAudioSamples = 0;
                 gPortPerfStagesOn = 1;
