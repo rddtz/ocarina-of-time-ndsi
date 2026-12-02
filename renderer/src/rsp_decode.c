@@ -577,10 +577,24 @@ RSP_COLD static void rsp_pick_drops(RspState *st, uint32_t a, uint32_t b, uint32
     if (st->tex_missing || !al) flush_model(st), rsp_pick(st, pa, pb, pc, a, st->tex_missing ? 99 : al);
 }
 #endif
+#if !defined(RSP_PICK_X) && !defined(RSP_PICK_DROPS) && !defined(RSP_TRI_LOG) && !defined(RSP_SEG6_COUNT) && \
+    !defined(RSP_SEG6_ONTOP)
+#define TRI_FAST 1
+#else
+#define TRI_FAST 0
+#endif
 static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     a >>= 1, b >>= 1, c >>= 1; /* F3DEX2 indices are stored doubled */
     if (a >= RSP_VTX_MAX || b >= RSP_VTX_MAX || c >= RSP_VTX_MAX) {
         st->cnt.tris_oob++;
+        return;
+    }
+    /* no command but vertex loads and triangles since a z-buffered, opaque (alpha 31), single-pass triangle:
+     * the checks and flushes below would give the same answers and send nothing */
+    if (TRI_FAST && st->tri_fast) {
+        const GeVtx *va = shaded(st, a), *vb = shaded(st, b), *vc = shaded(st, c);
+        st->cnt.tris++;
+        st->be->triangle(st->be->ctx, va, vb, vc);
         return;
     }
     if ((st->geometry_mode & G_CULL_BOTH) == G_CULL_BOTH) return;
@@ -667,6 +681,9 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         st->poly_sent = -1; /* pass 1 of the next triangle sets its own */
     } else {
         st->be->triangle(st->be->ctx, va, vb, vc);
+        /* flush_depth sent the game depth (no layer taken), alpha 31 whatever the vertices */
+        st->tri_fast = TRI_FAST && !st->portal_addr && alpha31 == 31 && !blend_uses_alpha(st) &&
+                       (st->geometry_mode & G_ZBUFFER) && (st->other_l & Z_CMP);
     }
     PROF_END_F(st, PROF_GE);
 }
@@ -915,6 +932,7 @@ int rsp_run(RspState *st, const Gfx *dl) {
     memset(st->lookat, 0, sizeof st->lookat); /* the LookAt does not carry over to the next frame (gfx_pc.c) */
     st->pend_n = 0;
     st->portal_addr = 0, st->portal_rec = 0;
+    st->tri_fast = 0;
     PROF_BEGIN();
     int r = rsp_run_inner(st, dl);
     PROF_END(st, PROF_DL);
@@ -931,6 +949,9 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
         uint32_t w0 = pc->words.w0, w1 = pc->words.w1;
         uint8_t op = OPCODE(w0);
         pc++;
+        /* any command but these may change what draw_tri's flushes depend on */
+        if (op != G_VTX && op != G_TRI1 && op != G_TRI2 && op != G_QUAD && op != G_DL && op != G_ENDDL)
+            st->tri_fast = 0;
         switch (op) {
             case G_VTX: {
 #ifdef RSP_SEG6_COUNT /* debug: vertex loads from segment 6 (actor objects) this frame */
