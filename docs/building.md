@@ -41,3 +41,14 @@ Verificação: `tools/check_env.sh` (todas as linhas `OK`).
 
 O modo DSi do melonDS exige BIOS ARM9/ARM7 do DSi, firmware e NAND, extraídos do DSi do próprio usuário
 (por exemplo com dumpTool). Sem eles, só o modo DS (67 MHz, 4 MB) funciona.
+
+## Opções (settings.txt)
+
+Como no port de 3DS (`settings.txt`, linhas `chave=valor`), o DSi lê `sd:/oot/settings.txt` (ou
+`fat:/oot/settings.txt`) no boot, ao lado de `oot_dsi.vrom`. Sem o arquivo valem os padrões.
+
+- `frameskip=1`: pula o desenho de uma atualização quando o jogo está mais de meia atualização atrasado em relação ao
+  N64 (20 atualizações/s); a lógica e o áudio continuam. Nunca dois seguidos, nunca um quadro com captura de tela
+  pendente (fundo do menu de pausa). Mesma regra do Old 3DS (`game/port/src/3ds_main.c`). Padrão: `frameskip=0`.
+- Build com o padrão ligado: `make -C dsi NDS_EXTRA=-DDSI_FRAMESKIP=1`
+  (o `settings.txt` ainda pode desligar).
