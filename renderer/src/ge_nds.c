@@ -523,7 +523,10 @@ GE_COLD int ge_nds_pick(const GeVtx *a, const GeVtx *b, const GeVtx *c, int px, 
         neg |= s < 0, pos |= s > 0;
     }
     *w = wmin;
-    return !(neg && pos);
+    if (neg && pos) return 0;
+    /* 1: counter-clockwise on screen (y down), 2: clockwise */
+    int64_t area = (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0]);
+    return area < 0 ? 1 : 2;
 }
 #endif
 

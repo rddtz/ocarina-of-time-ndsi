@@ -473,8 +473,9 @@ RSP_COLD static void rsp_pick(RspState *st, const GeVtx *va, const GeVtx *vb, co
         static int sHits;
         static uint32_t sFrame;
         int32_t w;
+        int wind;
         if (sFrame != st->tcache->frame) sFrame = st->tcache->frame, sHits = 0;
-        if (!(sFrame % RSP_PICK_EVERY) && ge_nds_pick(va, vb, vc, RSP_PICK_X, RSP_PICK_Y, &w)) {
+        if (!(sFrame % RSP_PICK_EVERY) && (wind = ge_nds_pick(va, vb, vc, RSP_PICK_X, RSP_PICK_Y, &w))) {
             if (!sHits++) {
                 char h[40];
                 dsi_screen_clear(), dsi_quiet = 1;
@@ -492,8 +493,9 @@ RSP_COLD static void rsp_pick(RspState *st, const GeVtx *va, const GeVtx *vb, co
                 if (ok) sig = (uint32_t)tex_byte(d.addr) << 24 | (uint32_t)tex_byte(d.addr + 1) << 16 |
                               (uint32_t)tex_byte(d.addr + 2) << 8 | tex_byte(d.addr + 3);
 #ifdef RSP_PICK_SHORT
-                snprintf(b, sizeof b, "%d %04lx %dx%d d%d w%ld %02x%02x%02x", sHits, (unsigned long)(uint32_t)st->combine & 0xFFFF,
-                         ok ? d.width : 0, ok ? d.height : 0, st->depth_mode_sent, (long)(w >> 8), va->r, va->g, va->b);
+                snprintf(b, sizeof b, "%d %04lx %dx%d d%d w%ld %02x%02x%02x %c%lx a%d", sHits, (unsigned long)(uint32_t)st->combine & 0xFFFF,
+                         ok ? d.width : 0, ok ? d.height : 0, st->depth_mode_sent, (long)(w >> 8), va->r, va->g, va->b, wind == 1 ? 'L' : 'R',
+                         (unsigned long)(st->geometry_mode >> 9) & 3, alpha31);
                 dsi_print(b);
 #ifdef RSP_PICK_LIGHTS
                 if (sHits == RSP_PICK_LIGHTS) {
@@ -565,6 +567,13 @@ RSP_COLD static void rsp_pick(RspState *st, const GeVtx *va, const GeVtx *vb, co
     }
 }
 #endif
+#ifdef RSP_PICK_DROPS
+RSP_COLD static void rsp_pick_drops(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
+    const GeVtx *pa = shaded(st, a), *pb = shaded(st, b), *pc = shaded(st, c);
+    int al = blend_uses_alpha(st) ? pa->a >> 3 : 31;
+    if (st->tex_missing || !al) flush_model(st), rsp_pick(st, pa, pb, pc, a, st->tex_missing ? 99 : al);
+}
+#endif
 static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     a >>= 1, b >>= 1, c >>= 1; /* F3DEX2 indices are stored doubled */
     if (a >= RSP_VTX_MAX || b >= RSP_VTX_MAX || c >= RSP_VTX_MAX) {
@@ -587,6 +596,9 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         return;
     }
     flush_tex(st); /* before shading: it picks the tile the texture coordinates follow */
+#ifdef RSP_PICK_DROPS /* probe the triangles dropped below too: a99 texture missing, a0 alpha 0 */
+    rsp_pick_drops(st, a, b, c);
+#endif
 #ifndef RSP_DRAW_MISSING
     if (st->tex_missing) { SEG6_DROP(1); return; }
 #endif
