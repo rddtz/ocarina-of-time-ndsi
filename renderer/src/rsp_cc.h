@@ -45,6 +45,8 @@ int cc_uses_texture(uint64_t combine, int two_cycle);
 int cc_texel_mask(uint64_t combine, int two_cycle, uint8_t prim_lod);
 /* the color (not alpha) part reads a texel: otherwise the texture only supplies alpha */
 int cc_color_reads_texel(uint64_t combine, int two_cycle);
+/* the alpha output depends on a texel's alpha (cc_analyze.c): otherwise no render mode can show texel alpha */
+int cc_alpha_reads_texel(uint64_t combine, int two_cycle);
 
 /* p compiled by cc_compile_tex: the texels enter a channel other than as a factor (or two texels meet), so
  * texture * vertex color cannot give the result (tri_bake.c). Bit 0: in the color, bit 1: in the alpha. */

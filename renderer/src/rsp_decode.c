@@ -250,7 +250,13 @@ static int blend_uses_alpha(const RspState *st) {
 }
 static int texel_alpha_used(const RspState *st) {
     uint32_t l = st->other_l;
-    return (l & 3) || (l & CVG_X_ALPHA) || blend_uses_alpha(st);
+    if (!((l & 3) || (l & CVG_X_ALPHA) || blend_uses_alpha(st))) return 0;
+    /* and the combiner alpha reads a texel (remembered per combine: the call leaves ITCM) */
+    static uint64_t sKey = ~0ull;
+    static int sReads;
+    uint64_t key = st->combine | (uint64_t)two_cycle(st) << 63;
+    if (key != sKey) sKey = key, sReads = cc_alpha_reads_texel(st->combine, two_cycle(st));
+    return sReads;
 }
 
 /* how a texture for this render mode treats texel alpha (TexDesc opaque, alpha_cut, alpha_only) */

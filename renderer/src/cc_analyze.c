@@ -91,3 +91,22 @@ static int two_pass_alpha_eval(uint64_t combine, int two, const CcInputs *in) {
     if (kmax < 0 || kmax - kmin > 16) return -1;
     return ((kmin + kmax) / 2 * 31 + 127) / 255;
 }
+
+/* Alpha mux, a/b/d slots: 0 COMBINED, 1 TEXEL0, 2 TEXEL1, 3-5 PRIM/SHADE/ENV, 6 one, 7 zero; c slot: 0 LOD_FRAC,
+ * 1 TEXEL0, 2 TEXEL1, 3-5 PRIM/SHADE/ENV, 6 PRIM_LOD_FRAC, 7 zero. Epona's thighs and shoulders (I8 textures,
+ * TEX_EDGE render mode, combiner alpha 1) were cut wherever the texture was dark: the DS took the intensity as
+ * alpha. Cycle fields as unpack() in rsp_cc.c. */
+int cc_alpha_reads_texel(uint64_t combine, int two_cycle) {
+    uint32_t w0 = (uint32_t)(combine >> 32), w1 = (uint32_t)combine;
+    int dep = 0; /* COMBINED of the first cycle carries no texel */
+    for (int n = 0; n <= two_cycle; n++) {
+        int a, b, c, d;
+        if (n == 0) a = (w0 >> 12) & 7, c = (w0 >> 9) & 7, b = (w1 >> 12) & 7, d = (w1 >> 9) & 7;
+        else a = (w1 >> 21) & 7, c = (w1 >> 18) & 7, b = (w1 >> 3) & 7, d = w1 & 7;
+#define ADEP(m) ((m) == 1 || (m) == 2 ? 1 : (m) == 0 ? dep : 0)
+        int prod = c != 7 && a != b ? ADEP(a) | ADEP(b) | (c == 1 || c == 2) : 0;
+        dep = prod | ADEP(d);
+#undef ADEP
+    }
+    return dep;
+}
