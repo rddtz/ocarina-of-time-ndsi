@@ -14,32 +14,12 @@
 #include "rsp_fog.h"
 #include "rect_bake.h"
 #include "bg_rect.h"
+#include "rsp_priv.h"
 
 #define OPCODE(w0) ((uint8_t)((w0) >> 24))
 
 uint32_t (*rsp_prof_clock)(void);
 static int rsp_run_inner(RspState *st, const Gfx *dl);
-/* renderer timing for the stats screen: debug console builds (or -DRSP_PROF) only, thousands of clock reads a
- * frame are not free */
-#if defined(DSI_DEBUG_CONSOLE) || defined(RSP_PROF) || defined(RSP_PROF_FINE)
-#define PROF_BEGIN() uint32_t prof_t0 = rsp_prof_clock ? rsp_prof_clock() : 0
-#define PROF_END(st, k) \
-    do { \
-        if (rsp_prof_clock) (st)->cnt.prof[k] += rsp_prof_clock() - prof_t0; \
-    } while (0)
-#else
-#define PROF_BEGIN() ((void)0)
-#define PROF_END(st, k) ((void)0)
-#endif
-/* per-triangle and per-vertex timing: a clock read costs ~75 cycles on the DSi, more than what it would
- * measure, so these scopes are timed only with -DRSP_PROF_FINE */
-#ifdef RSP_PROF_FINE
-#define PROF_BEGIN_F() PROF_BEGIN()
-#define PROF_END_F(st, k) PROF_END(st, k)
-#else
-#define PROF_BEGIN_F() ((void)0)
-#define PROF_END_F(st, k) ((void)0)
-#endif
 
 /* DSi game build: segment addresses carry 0xF in the top nibble (tools/mkvrom.py); RAM pointers
  * (0x02xxxxxx, ITCM 0x01FF8000) are used as they are. Untagged 0x0Yxxxxxx is still a segment
@@ -153,7 +133,7 @@ static void flush_poly(RspState *st, int alpha31, int fog) {
 #define DEPTH_2D_TOP 0xFFF000
 #define DEPTH_2D_STEP 0x200 /* W >= 2^20 keeps 16 bits: steps of 256 */
 #define DEPTH_2D_LAYERS 0x7F00
-static int32_t next_layer(RspState *st) {
+int32_t rsp_next_layer(RspState *st) {
     if (!st->zseen || st->in_sky) {
         int k = st->sky_layer;
         if (st->zseen_prev || st->zseen) { /* zseen: a skybox after the world (flush_depth) */
@@ -181,7 +161,7 @@ static void flush_depth(RspState *st) {
          * in cutscenes) come after the room geometry (z_play.c), which only fills the N64 z-buffer. On a 2D
          * screen (file select) it stays on the 2D layers, under the menus drawn after it. */
         mode = (st->in_sky && st->zseen) || (st->zseen_prev && !st->zseen) ? GE_DEPTH_FAR : GE_DEPTH_FLAT;
-        d = next_layer(st);
+        d = rsp_next_layer(st);
     } else {
         st->zseen = 1;
         if (st->tcache && (st->other_l & ZMODE_DEC) == ZMODE_DEC) mode = GE_DEPTH_DECAL;
@@ -242,7 +222,7 @@ static void tex_alpha_mode(const RspState *st, TexDesc *d) {
     d->alpha_only = !cc_color_reads_texel(st->combine, two_cycle(st));
 }
 
-static void bind_tile(RspState *st, int tile, int want) {
+void rsp_bind_tile(RspState *st, int tile, int want) {
     const GeTex *t = 0;
     st->tex_missing = 0;
     if (want) {
@@ -346,7 +326,7 @@ static void flush_tex(RspState *st) {
         if (!st->tex_bound_valid || st->tex_bound != baked) st->be->bind_texture(st->be->ctx, baked);
         st->tex_bound = baked, st->tex_bound_valid = 1;
     } else {
-        bind_tile(st, st->draw_tile, mask != 0);
+        rsp_bind_tile(st, st->draw_tile, mask != 0);
         st->tp_tex0 = st->tex_bound;
     }
     PROF_END(st, PROF_TEX);
@@ -607,147 +587,6 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
 
 static uint32_t cycle_type(const RspState *st) {
     return st->other_h & (3u << G_MDSFT_CYCLETYPE);
-}
-
-/* 10.2 N64 screen (320x240) -> DS pixels */
-static int16_t rect_x(uint32_t v) { return (int16_t)(v * 256 / (320 * 4)); }
-static int16_t rect_y(uint32_t v) { return (int16_t)(v * 192 / (240 * 4)); }
-
-/* s10.5 rectangle coordinate -> t16 of the tile (offset, as tex_coord) */
-static int16_t rect_coord(int32_t v, uint16_t ul) {
-    v = (v - ((int32_t)ul << 3)) >> 1;
-    return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v);
-}
-
-uint64_t rsp_dbg_combine; /* debug: state of the last rect */
-uint32_t rsp_dbg_other_h;
-uint8_t rsp_dbg_prim[4];
-
-/* tile < 0: FILLRECT. halves: RDPHALF_1 and RDPHALF_2 words of a TEXRECT. */
-/* debug (DSI_RECT_DUMP): report dropped rectangles */
-extern int ge_nds_dump_rects __attribute__((weak));
-extern void dsi_print(const char *s) __attribute__((weak));
-static void rect_dropped(const RspState *st, const char *why, uint32_t a) {
-    if (&ge_nds_dump_rects && ge_nds_dump_rects > 0 && dsi_print) {
-        char b[64];
-        ge_nds_dump_rects--;
-        snprintf(b, sizeof b, "D %s %lx %06lx", why, (unsigned long)a, (unsigned long)(st->combine >> 32) & 0xFFFFFF);
-        dsi_print(b);
-    }
-}
-
-/* A rect textured from the captured frame (the pause background): N64 texel (s, t) of the 320x240 image is
- * DS texel (s, t) * 4 / 5 of the 256x192 capture. */
-static void draw_cap_rect(RspState *st, GeRect *r, int flip, uint32_t h1, uint32_t h2, uint32_t w, uint32_t h,
-                          uint32_t cyc) {
-    st->cap_rects++;
-    if (!st->cap_tex) return;
-    int32_t s0 = (int16_t)(h1 >> 16), t0 = (int16_t)h1;
-    int32_t dsdx = (int16_t)(h2 >> 16), dtdy = (int16_t)h2;
-    if (cyc == G_CYC_COPY) dsdx >>= 2;
-    int32_t ds_x = (dsdx * (int32_t)(flip ? h : w)) >> 7, dt_y = (dtdy * (int32_t)(flip ? w : h)) >> 7;
-    int32_t s[4] = {s0, s0, s0, s0}, t[4] = {t0, t0, t0, t0};
-    if (!flip) s[1] += ds_x, s[3] += ds_x, t[2] += dt_y, t[3] += dt_y;
-    else s[2] += ds_x, s[3] += ds_x, t[1] += dt_y, t[3] += dt_y;
-    for (int i = 0; i < 4; i++) r->s[i] = (int16_t)(s[i] * 2 / 5), r->t[i] = (int16_t)(t[i] * 2 / 5); /* s10.5 -> 12.4 */
-    if (!st->tex_bound_valid || st->tex_bound != st->cap_tex) st->be->bind_texture(st->be->ctx, st->cap_tex);
-    st->tex_bound = st->cap_tex, st->tex_bound_valid = 1;
-    st->tex_dirty = 1;
-    r->z = next_layer(st);
-    st->be->rect(st->be->ctx, r);
-}
-
-static void draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip, uint32_t h1, uint32_t h2) {
-    if (!st->tcache || !st->be->rect || st->portal_rec) return;
-    uint32_t lrx = (w0 >> 12) & 0xFFF, lry = w0 & 0xFFF, ulx = (w1 >> 12) & 0xFFF, uly = w1 & 0xFFF;
-    uint32_t cyc = cycle_type(st);
-    if (cyc == G_CYC_COPY || cyc == G_CYC_FILL) lrx += 4, lry += 4; /* inclusive lower-right */
-    /* full-screen fills in 1/2-cycle mode end at 319 / 239 exclusive (z_kankyo.c, fades): the N64 VI crops that
-     * last column/row, the 320 -> 256 mapping would leave a whole DS column uncovered */
-    if (lrx >= 319 * 4 && lrx < 320 * 4) lrx = 320 * 4;
-    if (lry >= 239 * 4 && lry < 240 * 4) lry = 240 * 4;
-    if (lrx <= ulx || lry <= uly) {
-        rect_dropped(st, "size", w1);
-        return;
-    }
-    if (st->cimg && st->cimg == st->zimg) {
-        rect_dropped(st, "zimg", w1);
-        return; /* z-buffer clear: the GE clears depth itself */
-    }
-    /* a fill over the whole screen is the frame clear: drawn as a quad it would hide the 3D behind it */
-    if (cyc == G_CYC_FILL && ulx == 0 && uly == 0 && lrx >= 320 * 4 && lry >= 240 * 4) {
-        if (st->be->set_clear) st->be->set_clear(st->be->ctx, st->fill[0], st->fill[1], st->fill[2]);
-        return;
-    }
-
-    GeRect r;
-    memset(&r, 0, sizeof(r));
-    rsp_dbg_combine = st->combine, rsp_dbg_other_h = st->other_h;
-    memcpy(rsp_dbg_prim, st->prim, 4);
-    r.x0 = rect_x(ulx), r.y0 = rect_y(uly), r.x1 = rect_x(lrx), r.y1 = rect_y(lry);
-    uint8_t c[4] = {255, 255, 255, 255};
-    int textured = 0;
-    if (cyc == G_CYC_FILL) {
-        for (int i = 0; i < 4; i++) c[i] = st->fill[i];
-    } else if (cyc == G_CYC_COPY) {
-        textured = tile >= 0; /* copy = TEXEL0 only */
-    } else {
-        CcInputs in;
-        for (int i = 0; i < 4; i++) in.shade[i] = st->fill[i], in.prim[i] = st->prim[i], in.env[i] = st->env[i];
-        in.prim_lod = st->prim_lod;
-        int two = cyc == G_CYC_2CYCLE;
-        cc_eval(st->combine, two, &in, c);
-        textured = tile >= 0 && cc_uses_texture(st->combine, two);
-        if (!(c[3] >> 3)) {
-            rect_dropped(st, "alpha", (uint32_t)c[3] | (uint32_t)st->prim[3] << 8 | (uint32_t)st->prim_lod << 16);
-            return;
-        }
-    }
-    r.r = c[0], r.g = c[1], r.b = c[2], r.a = c[3];
-
-    if (textured && st->cap_addr) {
-        const uint8_t *a = st->rdp.loaded[st->rdp.tile[tile & 7].tmem != 0].addr;
-        if (a >= st->cap_addr && a < st->cap_addr + st->cap_bytes) {
-            draw_cap_rect(st, &r, flip, h1, h2, lrx - ulx, lry - uly, cyc);
-            return;
-        }
-    }
-
-    const GeTex *baked = 0;
-    if (textured && cyc != G_CYC_COPY) {
-        /* both texels read: combined on the CPU into one texture that already holds color and alpha */
-        PROF_BEGIN();
-        int pw = (int)(lrx >> 2) - (int)(ulx >> 2), ph = (int)(lry >> 2) - (int)(uly >> 2);
-        int tw = 0, th = 0;
-        baked = rect_bake(st, tile, flip, (int16_t)(h1 >> 16), (int16_t)h1, (int16_t)(h2 >> 16), (int16_t)h2, pw, ph,
-                          &tw, &th);
-        PROF_END(st, PROF_TEX);
-        if (baked) {
-            r.r = r.g = r.b = r.a = 255;
-            for (int i = 0; i < 4; i++) r.s[i] = (int16_t)((i & 1) ? tw * 16 : 0), r.t[i] = (int16_t)((i & 2) ? th * 16 : 0);
-            if (!st->tex_bound_valid || st->tex_bound != baked) st->be->bind_texture(st->be->ctx, baked);
-            st->tex_bound = baked, st->tex_bound_valid = 1;
-            textured = 0;
-        }
-    }
-
-    if (textured) {
-        const RdpTile *td = &st->rdp.tile[tile & 7];
-        int32_t s0 = (int16_t)(h1 >> 16), t0 = (int16_t)h1;
-        int32_t dsdx = (int16_t)(h2 >> 16), dtdy = (int16_t)h2;
-        if (cyc == G_CYC_COPY) dsdx >>= 2;
-        int32_t w = (int32_t)(lrx - ulx), h = (int32_t)(lry - uly);
-        int32_t ds_x = (dsdx * (flip ? h : w)) >> 7, dt_y = (dtdy * (flip ? w : h)) >> 7;
-        /* corners ul, ur, ll, lr: without flip s follows x and t follows y */
-        int32_t s[4] = {s0, s0, s0, s0}, t[4] = {t0, t0, t0, t0};
-        if (!flip) s[1] += ds_x, s[3] += ds_x, t[2] += dt_y, t[3] += dt_y;
-        else s[2] += ds_x, s[3] += ds_x, t[1] += dt_y, t[3] += dt_y;
-        for (int i = 0; i < 4; i++) r.s[i] = rect_coord(s[i], td->uls), r.t[i] = rect_coord(t[i], td->ult);
-    }
-    if (!baked) bind_tile(st, tile, textured);
-    st->tex_dirty = 1; /* triangles bind their own tile again */
-    r.z = next_layer(st);
-    st->be->rect(st->be->ctx, &r);
 }
 
 static void tri_word(RspState *st, uint32_t w) {
@@ -1051,13 +890,13 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
                 break;
             }
             case G_FILLRECT:
-                draw_rect(st, w0, w1, -1, 0, 0, 0);
+                rsp_draw_rect(st, w0, w1, -1, 0, 0, 0);
                 break;
             case G_TEXRECT:
             case G_TEXRECTFLIP: {
                 uint32_t h1 = pc[0].words.w1, h2 = pc[1].words.w1;
                 pc += 2; /* RDPHALF_1, RDPHALF_2 */
-                draw_rect(st, w0, w1, (int)((w1 >> 24) & 7), op == G_TEXRECTFLIP, h1, h2);
+                rsp_draw_rect(st, w0, w1, (int)((w1 >> 24) & 7), op == G_TEXRECTFLIP, h1, h2);
                 break;
             }
             case 0x09: /* S2DEX G_BG_1CYC, G_BG_COPY: these numbers are unused in F3DEX2 */
