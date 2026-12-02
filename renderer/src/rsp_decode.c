@@ -106,6 +106,8 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
     }
     st->cnt.vtx_loaded += n;
     RspVtx *d = &st->vtx[end - n];
+    uint32_t last_n = 0xFFFFFFFFu; /* lit: the normal of the vertex before, whose color is last_rgb */
+    uint8_t last_rgb[3] = {0, 0, 0};
     for (uint32_t i = 0; i < n; i++, d++) {
         const Vtx_t *s = &src[i].v;
         d->stamp = 0;
@@ -120,9 +122,13 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
         d->ny = (int8_t)g;
         d->nz = (int8_t)b;
         if (lighting) {
-            uint8_t rgb[3];
-            light_vertex(&st->lights, st->light_coeff, (int8_t)r, (int8_t)g, (int8_t)b, rgb);
-            r = rgb[0], g = rgb[1], b = rgb[2];
+            /* neighbouring vertices often share a normal: the same color */
+            uint32_t nw = (uint32_t)r | (uint32_t)g << 8 | (uint32_t)b << 16;
+            if (nw != last_n) {
+                light_vertex(&st->lights, st->light_coeff, (int8_t)r, (int8_t)g, (int8_t)b, last_rgb);
+                last_n = nw;
+            }
+            r = last_rgb[0], g = last_rgb[1], b = last_rgb[2];
         }
         d->v.r = r, d->v.g = g, d->v.b = b;
     }

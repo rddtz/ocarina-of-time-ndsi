@@ -52,13 +52,18 @@ void light_prepare(const RspLights *l, const int32_t mv[16], int32_t coeff[RSP_L
 
 void light_vertex(const RspLights *l, const int32_t coeff[RSP_LIGHTS_MAX][3], int8_t nx, int8_t ny, int8_t nz,
                   uint8_t out_rgb[3]) {
-    const uint8_t *amb = l->slot[l->count].col;
-    int32_t rgb[3] = {amb[0], amb[1], amb[2]};
-    for (int i = 0; i < l->count; i++) {
+    /* the three channels in registers (an array of them lived on the stack) */
+    const RspLight *sl = l->slot;
+    int n = l->count;
+    int32_t r = sl[n].col[0], g = sl[n].col[1], b = sl[n].col[2];
+    for (int i = 0; i < n; i++) {
+        const int32_t *c = coeff[i];
         /* / 127 without a divide (the ARM9 has none): * 516 >> 16, |dot| <= 3 * 127 * 4096 keeps it in 32 bits */
-        int32_t in = ((nx * coeff[i][0] + ny * coeff[i][1] + nz * coeff[i][2]) * 516) >> 16; /* Q12 */
+        int32_t in = ((nx * c[0] + ny * c[1] + nz * c[2]) * 516) >> 16; /* Q12 */
         if (in <= 0) continue;
-        for (int k = 0; k < 3; k++) rgb[k] += (in * l->slot[i].col[k]) >> 12;
+        const uint8_t *col = sl[i].col;
+        r += (in * col[0]) >> 12, g += (in * col[1]) >> 12, b += (in * col[2]) >> 12;
     }
-    for (int k = 0; k < 3; k++) out_rgb[k] = (uint8_t)(rgb[k] > 255 ? 255 : rgb[k]);
+    out_rgb[0] = (uint8_t)(r > 255 ? 255 : r), out_rgb[1] = (uint8_t)(g > 255 ? 255 : g);
+    out_rgb[2] = (uint8_t)(b > 255 ? 255 : b);
 }
