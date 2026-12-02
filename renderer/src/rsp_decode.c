@@ -2,6 +2,7 @@
  * F3DEX2 display-list decoder. Keeps the RSP state the game relies on and
  * hands final triangles to a GeBackend. No libnds and no float here.
  */
+#include <stddef.h>
 #include <string.h>
 #include <stdio.h>
 #include "rsp_decode.h"
@@ -64,6 +65,33 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
     RspVtx *d = &st->vtx[end - n];
     uint32_t last_n = 0xFFFFFFFFu; /* lit: the normal of the vertex before, whose color is last_rgb */
     uint8_t last_rgb[3] = {0, 0, 0};
+    if (!((uintptr_t)src & 3)) {
+        /* word copies: Vtx_t is (x, y), (z, flag), (s, t), (r, g, b, a), GeVtx (x, y), (s, t), (r, g, b, a), z,
+         * and the normal bytes follow GeVtx as a word (the a byte lands in RspVtx's padding) */
+        typedef uint32_t __attribute__((may_alias)) WordA;
+        _Static_assert(offsetof(RspVtx, nx) == 16 && offsetof(RspVtx, v) == 0, "RspVtx layout");
+        uint32_t last_c = 0;
+        for (uint32_t i = 0; i < n; i++, d++) {
+            const WordA *s = (const WordA *)&src[i].v;
+            uint32_t xy = s[0], zf = s[1], st_ = s[2], cn = s[3];
+            WordA *o = (WordA *)d;
+            d->stamp = 0;
+            o[0] = xy, o[1] = st_, o[4] = cn;
+            d->v.z = (int16_t)zf;
+            if (lighting) {
+                uint32_t nw = cn & 0xFFFFFFu;
+                if (nw != last_n) {
+                    light_vertex(&st->lights, st->light_coeff, (int8_t)cn, (int8_t)(cn >> 8), (int8_t)(cn >> 16),
+                                 last_rgb);
+                    last_n = nw;
+                    last_c = (uint32_t)last_rgb[0] | (uint32_t)last_rgb[1] << 8 | (uint32_t)last_rgb[2] << 16;
+                }
+                cn = last_c | (cn & 0xFF000000u);
+            }
+            o[2] = cn;
+        }
+        return;
+    }
     for (uint32_t i = 0; i < n; i++, d++) {
         const Vtx_t *s = &src[i].v;
         d->stamp = 0;
