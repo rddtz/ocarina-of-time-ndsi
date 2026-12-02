@@ -554,8 +554,21 @@ static int depth_rewrite(int32_t c[3][4]) {
     return 1;
 }
 
+static void triangle_other(const GeVtx *a, const GeVtx *b, const GeVtx *c);
+
+/* the game-depth triangle inline, the rest in triangle_other: this one saves no registers for them */
 static void triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c) {
     (void)ctx;
+    if (__builtin_expect(!ge_portal_rec && sDepthMode == GE_DEPTH_GAME, 1)) {
+        vertex(a);
+        vertex(b);
+        vertex(c);
+        return;
+    }
+    triangle_other(a, b, c);
+}
+
+__attribute__((noinline)) static void triangle_other(const GeVtx *a, const GeVtx *b, const GeVtx *c) {
     if (ge_portal_rec) { /* an off-screen target: kept for ge_portal_draw */
         ge_portal_record(a, b, c, sCull, sAlpha, sPolyEqual);
         return;
