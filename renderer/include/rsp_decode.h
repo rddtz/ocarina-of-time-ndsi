@@ -68,7 +68,6 @@ typedef struct {
     RspLights lights;
     int32_t light_coeff[RSP_LIGHTS_MAX][3]; /* Q12 light dirs in model space */
     int lights_dirty;
-    int8_t lookat[2][3];         /* G_MV_LOOKATX / Y directions (G_TEXTURE_GEN), 0 until the game loads one */
     RdpTex rdp;
     uint8_t tex_on, tex_tile;
     uint8_t draw_tile;           /* the tile triangles sample (draw_tile()), set with the combiner program */
@@ -113,6 +112,8 @@ typedef struct {
     uint16_t portal_w, portal_h;
     uint8_t portal_rec, portal_drawn;
     RspCounters cnt;
+    int8_t lookat[2][3];         /* G_MV_LOOKATX / Y directions (G_TEXTURE_GEN), 0 until the game loads one; last:
+                                  * the hot fields keep their offsets */
 } RspState;
 
 void rsp_init(RspState *st, const GeBackend *be, RspResolve resolve);

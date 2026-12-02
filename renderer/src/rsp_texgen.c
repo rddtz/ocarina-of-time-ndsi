@@ -29,6 +29,9 @@ static int32_t lin(int32_t d) { /* d: Q12 dot, -4096..4096 */
 }
 
 void rsp_texgen(RspState *st, RspVtx *d, uint32_t n) {
+#ifdef RSP_NO_TEXGEN
+    return;
+#endif
     /* no LookAt from the game yet: a fixed +x / +y (gfx_pc.c lookat_def) */
     static const int8_t def[2][3] = {{127, 0, 0}, {0, 127, 0}};
     static int32_t sMv[16], sCoeff[RSP_LIGHTS_MAX][3];

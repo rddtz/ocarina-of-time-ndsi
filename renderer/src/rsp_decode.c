@@ -741,7 +741,7 @@ RSP_COLD static void viewport(RspState *st, const Vp_t *vp) {
     st->be->set_viewport(st->be->ctx, x0 * 256 / 320, y0 * 192 / 240, w * 256 / 320, h * 192 / 240);
 }
 
-static void movemem(RspState *st, uint32_t w0, uint32_t w1) {
+RSP_COLD static void movemem(RspState *st, uint32_t w0, uint32_t w1) {
     uint32_t index = w0 & 0xFF;
     const void *src = resolve(st, w1);
     if (!src) return;
