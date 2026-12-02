@@ -110,6 +110,9 @@ OBJS      := $(GAME_OBJS) $(NDS_OBJS) $(GLUE_OBJS) $(FP_ITCM)
 .PHONY: all clean
 all: $(TARGET).nds
 
+# matrix conversion and products (renderer, main RAM): ARM mode, where 32x32->64 multiplies are single instructions
+# (Thumb calls __aeabi_lmul for each of mtx_mul's 64)
+$(BUILD)/nds/renderer/src/mtx_convert.o: NDS_CFLAGS += -marm
 # the panel reads the game's port_minimap.h
 $(BUILD)/nds/dsi/src/dsi_panel.o: NDS_CFLAGS += -I$(GAME)/port/include
 # objects that depend on the console/panel choice are rebuilt when it changes
