@@ -104,7 +104,8 @@ NDS_OBJS  := $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.o,$(filter-out $(REND_HOT),$(
 # single-precision soft-float (ARM code in libgcc), called all over the game logic: from ITCM too, as copies of
 # the libgcc members renamed *.itcm.o; linked before libgcc, so its own members are not pulled in
 LIBGCC    := $(shell $(DEVKITARM)/bin/arm-none-eabi-gcc $(ARCH) -print-libgcc-file-name)
-FP_ITCM   := $(addprefix $(BUILD)/fp/,$(addsuffix .itcm.o,_arm_addsubsf3 _arm_muldivsf3 _arm_cmpsf2 _arm_unordsf2))
+FP_ITCM   := $(addprefix $(BUILD)/fp/,$(addsuffix .itcm.o,_arm_addsubsf3 _arm_muldivsf3 _arm_cmpsf2 _arm_unordsf2 \
+             _arm_fixsfsi))
 OBJS      := $(GAME_OBJS) $(NDS_OBJS) $(GLUE_OBJS) $(FP_ITCM)
 
 .PHONY: all clean
