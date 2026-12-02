@@ -12,12 +12,14 @@ enum { GE_CULL_NONE = 0, GE_CULL_FRONT = 1, GE_CULL_BACK = 2 };
 enum { GE_DEPTH_GAME = 0, GE_DEPTH_DECAL, GE_DEPTH_FLAT, GE_DEPTH_FAR };
 
 /* Final vertex handed to a backend: model-space s16 position, texture
- * coordinates as in the N64 vertex, color after lighting. */
+ * coordinates as in the N64 vertex, color after lighting. Word aligned, (x, y), (s, t) and (r, g, b, a) each one
+ * word: the DS backend sends them with word loads. */
 typedef struct {
-    int16_t x, y, z;
+    int16_t x, y;
     int16_t s, t;
     uint8_t r, g, b, a;
-} GeVtx;
+    int16_t z;
+} __attribute__((aligned(4))) GeVtx;
 
 /* A texture resident in texture VRAM. format: GE_TEX_* (tex_pack.h), size 8 << log. */
 typedef struct {

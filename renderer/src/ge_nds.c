@@ -418,7 +418,18 @@ static void set_poly(void *ctx, int cull, int alpha31) {
 }
 
 static inline void vertex(const GeVtx *v) {
+#ifdef GE_GX_DMA
     gx_vertex(v->r, v->g, v->b, v->s, v->t, v->x, v->y, v->z);
+#else
+    /* gx_vertex's words straight from GeVtx's: (x, y), (s, t) and (r, g, b, a) word loads */
+    typedef u32 __attribute__((may_alias)) WordA;
+    const WordA *w = (const WordA *)v;
+    u32 c = w[2];
+    GFX_COLOR = (c >> 3 & 0x1F) | (c >> 6 & 0x3E0) | (c >> 9 & 0x7C00);
+    GFX_TEX_COORD = w[1];
+    GFX_VERTEX16 = w[0];
+    GFX_VERTEX16 = (u16)v->z;
+#endif
 }
 
 /* Depth (set_depth). The frame is W-buffered: a pixel's depth is its clip W (20.12, 24 bits), linear in distance,
