@@ -44,6 +44,23 @@ int main(void) {
         unsigned *p = __dtcm_bss_end, *e = (unsigned *)__builtin_frame_address(0) - 64;
         while (p < e) *p++ = 0xA5A5A5A5u;
     }
+#ifdef DSI_RAM_GARBAGE
+    {
+        /* debug: melonDS starts with zeroed RAM, a DSi after the launcher does not. Fill the free heap with
+         * garbage so code that reads memory it never wrote fails here too. */
+        unsigned n = 16u << 20, x = 0x12345678u;
+        void *p = 0;
+        while (n > 4096 && !(p = malloc(n))) n -= 4096;
+        if (p) {
+            unsigned *w = p, *e = (unsigned *)((char *)p + n);
+            while (w < e) {
+                x ^= x << 13, x ^= x >> 17, x ^= x << 5;
+                *w++ = DSI_RAM_GARBAGE ? (unsigned)DSI_RAM_GARBAGE : x;
+            }
+            free(p);
+        }
+    }
+#endif
     setCpuClock(true);
     /* top screen: 3D (the game), bottom screen: text console */
     lcdMainOnTop();
