@@ -288,7 +288,7 @@ void PortGfx_RunTask(OSTask *task) {
             { extern unsigned geo_stats[8];
               PortDbgX("GEO blocks/tris per f", (geo_stats[0] / 60) << 16 | geo_stats[1] / 60);
               geo_stats[0] = geo_stats[1] = 0;
-              PortDbgX("GEO recorded/aborted", geo_stats[2] << 16 | geo_stats[3]); }
+              PortDbgX("GEO recorded/aborted", geo_stats[2] << 16 | geo_stats[3]); PortDbgX("GEO relit per f", geo_stats[7] / 60); geo_stats[7] = 0; }
 #endif
             PortDbgX(" audio us/frame", gDsiAudioCycles / 2010);
             PortDbgX(" audio underruns", gDsiAudioUnderruns);
