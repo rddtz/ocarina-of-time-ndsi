@@ -88,7 +88,7 @@ void PortGfx_RunTask(OSTask *task) {
         extern void dsi_prof_start(void), dsi_prof_stop(void), dsi_prof_report(int lines);
         if (sFrames + 1 == DSI_PROF) dsi_prof_start();
         if (sFrames + 1 == DSI_PROF + 600) dsi_prof_stop();
-        if (sFrames + 1 > DSI_PROF + 600 && (sFrames + 1) % 60 == 0) dsi_prof_report(20);
+        if (sFrames + 1 > DSI_PROF + 600 && (sFrames + 1) % 60 == 0) dsi_prof_report(18);
     }
 #endif
     if ((++sFrames % 60) == 1 && !DSI_QUIET && !(DSI_RECT_DUMP && sFrames >= DSI_RECT_DUMP) && sFrames < DSI_MISS_DUMP) {
