@@ -95,8 +95,8 @@ GLUE_OBJS := $(patsubst $(ROOT)/%.c,$(BUILD)/glue/%.o,$(GLUE_SRCS))
 # the renderer's per-vertex/per-triangle code runs from ITCM (32K, no wait states) in ARM mode, its small copy
 # loops inline (-fno-tree-loop-distribute-patterns: not calls to memcpy/memset in main RAM):
 # calico's ds9.ld places files named *.itcm.* there
-REND_HOT  := $(addprefix $(REND)/src/,rsp_decode.c rsp_cc.c ge_nds.c rsp_light.c \
-             $(if $(DSI_CONSOLE),,tex_cache.c)) # debug console builds: stats timing takes the room of tex_cache.c
+# (tex_cache.c, ~0.3% of the samples, stays in main RAM: the audio kernels of audio_microcode.c take its room)
+REND_HOT  := $(addprefix $(REND)/src/,rsp_decode.c rsp_cc.c ge_nds.c rsp_light.c)
 # platform code that runs from ITCM too: int -> float conversions (dsi_fp.c)
 REND_HOT  += $(ROOT)/dsi/src/dsi_fp.c
 NDS_OBJS  := $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.o,$(filter-out $(REND_HOT),$(NDS_SRCS))) \
