@@ -85,19 +85,59 @@ void fog_build(int16_t fm, int16_t fo, const uint8_t color[4], const int32_t pro
     }
     int32_t lo, hi;
     fog_range(&m, &lo, &hi);
-    /* finest step whose 32 entries cover lo..hi; the offset sits one step before lo so table[0] is ~0 */
-    int shift = 10, step = 1, off = 0;
-    for (; shift >= 0; shift--) {
-        step = 0x400 >> shift;
-        off = lo - step < 0 ? 0 : lo - step;
-        if (off + 32 * step >= hi) break;
+    /* The N64 fog is linear in ndc z, so in depth it rises steeply near the camera and flattens far away; the
+     * DS table is linear in depth, 32 entries, table[0] everywhere before the first entry. The coarsest step
+     * that covers lo..hi put the whole near ramp before the first entry: characters close to the camera got
+     * the fog of the first entry (more than half in the intro's nightmare; dark blue Link and Zelda against the
+     * N64). Candidates: that step and three finer ones (past the table's end the last entry holds), each with
+     * the offset at lo or one step before; kept: the least worst error over depths spaced geometrically from
+     * lo to the far end (equal weight near and far). */
+    int cover = 10;
+    for (; cover >= 0; cover--) {
+        int32_t st = 0x400 >> cover, o = lo - st < 0 ? 0 : lo - st;
+        if (o + 32 * st >= hi) break;
     }
-    if (shift < 0) shift = 0, step = 0x400, off = 0;
-    out->shift = (uint8_t)shift;
-    out->offset = (uint16_t)off;
-    for (int i = 0; i < 32; i++) {
-        int a = fog_alpha(&m, off + (i + 1) * step);
-        out->table[i] = (uint8_t)((a * 127 + 127) / 255);
+    if (cover < 0) cover = 0;
+    int32_t samp[24];
+    int sa[24], ns = 0;
+    {
+        int32_t d = lo < 8 ? 8 : lo;
+        while (ns < 24 && d <= FOG_D_MAX) {
+            samp[ns] = d, sa[ns] = fog_alpha(&m, d), ns++;
+            int32_t nd = d + (d >> 2);
+            d = nd > d ? nd : d + 1;
+        }
+    }
+    int best_err = 1 << 30;
+    for (int sh = cover; sh <= cover + 3 && sh <= 10; sh++) {
+        int32_t step = 0x400 >> sh;
+        for (int k = 0; k < 2; k++) {
+            int32_t off = k ? lo : lo - step;
+            if (off < 0) off = 0;
+            if (k && off == (lo - step < 0 ? 0 : lo - step)) continue;
+            uint8_t t[32];
+            for (int i = 0; i < 32; i++) t[i] = (uint8_t)((fog_alpha(&m, off + (i + 1) * step) * 127 + 127) / 255);
+            int err = 0;
+            for (int j = 0; j < ns && err < best_err; j++) {
+                /* the DS's density at depth d (melonDS CalculateFogDensity): t[0] up to off + step, t[i] at
+                 * off + (i + 1) * step, linear in between, t[31] past the end */
+                int32_t d = samp[j], x = d - off - step;
+                int v;
+                if (x <= 0) v = t[0] * 2;
+                else {
+                    int32_t i = x / step, f = x - i * step;
+                    v = i >= 31 ? t[31] * 2 : (t[i] * 2 * (step - f) + t[i + 1] * 2 * f) / step;
+                }
+                int e = v - sa[j];
+                e = e < 0 ? -e : e;
+                if (e > err) err = e;
+            }
+            if (err < best_err) {
+                best_err = err;
+                out->shift = (uint8_t)sh, out->offset = (uint16_t)off;
+                memcpy(out->table, t, sizeof t);
+            }
+        }
     }
     s_last = *out;
     s_key = m;
