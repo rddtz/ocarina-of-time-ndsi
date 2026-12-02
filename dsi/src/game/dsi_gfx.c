@@ -97,6 +97,7 @@ void PortGfx_RunTask(OSTask *task) {
         static unsigned sLastVbl;
         unsigned vbl = dsi_vblank_count();
         static unsigned sSumPr[7];
+        static unsigned sCnt[4];
         unsigned sumVbl = vbl - sLastVbl, sumRender = sRenderTicks / 47 / 60, sumGame = sGameTicks / 47 / 60;
         PortDbgX("gfx frame", sFrames);
         PortDbgX(" vblanks/60 frames", sumVbl); /* 180 = full N64 speed (20 updates/s) */
@@ -117,13 +118,14 @@ void PortGfx_RunTask(OSTask *task) {
             {
                 unsigned n[3];
                 gfx_counts_take(n);
+                sCnt[0] = n[0] / 60, sCnt[1] = n[1] / 60, sCnt[2] = n[2] / 60;
                 PortDbgX("  shades/frame", n[0] / 60);
                 PortDbgX("  vtx/frame", n[1] / 60);
                 PortDbgX("  cc compiles/frame", n[2] / 60);
             }
         }
         sLastVbl = vbl;
-        PortDbgX(" tris", gfx_tri_count());
+        PortDbgX(" tris", sCnt[3] = gfx_tri_count());
         {
             extern void ge_nds_ram_take(unsigned out[3]);
             unsigned g[3];
@@ -213,7 +215,8 @@ void PortGfx_RunTask(OSTask *task) {
 #endif
 #ifdef DSI_SUM_PROF
             { static const char *nm[7] = { "SUM vtx", "SUM tri", "SUM tex", "SUM mtx", "SUM list", "SUM shade", "SUM ge" };
-              int i; for (i = 0; i < 7; i++) PortDbgX(nm[i], sSumPr[i] / 2010); }
+              int i; for (i = 0; i < 7; i++) PortDbgX(nm[i], sSumPr[i] / 2010);
+              PortDbgX("SUM shades/vtx/cc/tris", sCnt[0] << 16 | sCnt[1]); PortDbgX("SUM cc/tris", sCnt[2] << 16 | sCnt[3]); }
 #endif
             PortDbgX(" audio us/frame", gDsiAudioCycles / 2010);
             PortDbgX(" audio underruns", gDsiAudioUnderruns);
