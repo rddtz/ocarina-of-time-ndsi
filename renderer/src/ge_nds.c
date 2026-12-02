@@ -476,6 +476,25 @@ __attribute__((noinline)) void ge_vertex_clip(uint8_t r, uint8_t g, uint8_t b, i
     gx_vertex(r, g, b, s, t, 1 << 12, 1 << 12, 1 << 12);
 }
 
+/* Clip coordinates c0 + u * e1 + v * e2 for u, v in {0, 1} (ge_clip_vtx): one projection matrix for a whole
+ * triangle or rectangle instead of one per vertex. Rows 0, 1 and 3 of the row-vector matrix are e1, e2 and c0;
+ * the GE's 64-bit sum (u * e1 + v * e2) * 4096 / 4096 + c0 gives the same clip coordinates exactly. 0: an edge
+ * does not fit 32 bits (send per vertex with ge_vertex_clip). */
+__attribute__((noinline)) int ge_clip_basis(const int32_t c0[4], const int32_t c1[4], const int32_t c2[4]) {
+    int32_t m[16];
+    for (int i = 0; i < 4; i++) {
+        int64_t d1 = (int64_t)c1[i] - c0[i], d2 = (int64_t)c2[i] - c0[i];
+        if (d1 != (int32_t)d1 || d2 != (int32_t)d2) return 0;
+        m[i] = (int32_t)d1, m[4 + i] = (int32_t)d2, m[8 + i] = 0, m[12 + i] = c0[i];
+    }
+    gx_mtx4x4(m);
+    return 1;
+}
+
+__attribute__((noinline)) void ge_clip_vtx(uint8_t r, uint8_t g, uint8_t b, int16_t s, int16_t t, int u, int v) {
+    gx_vertex(r, g, b, s, t, (int16_t)(u << 12), (int16_t)(v << 12), 0);
+}
+
 void ge_cpu_clip(const GeVtx *v, int32_t c[4]) {
     cpu_clip(v, c);
 }
@@ -561,8 +580,15 @@ static void triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c) 
     gx0(GX_MTX_IDENTITY);
     ge_gx1(GX_MTX_MODE, GL_PROJECTION);
     gx0(GX_MTX_PUSH);
-    for (int i = 0; i < 3; i++)
-        ge_vertex_clip(v[i]->r, v[i]->g, v[i]->b, v[i]->s, v[i]->t, clip[i][0], clip[i][1], clip[i][2], clip[i][3]);
+    if (ge_clip_basis(clip[0], clip[1], clip[2])) {
+        ge_clip_vtx(a->r, a->g, a->b, a->s, a->t, 0, 0);
+        ge_clip_vtx(b->r, b->g, b->b, b->s, b->t, 1, 0);
+        ge_clip_vtx(c->r, c->g, c->b, c->s, c->t, 0, 1);
+    } else {
+        for (int i = 0; i < 3; i++)
+            ge_vertex_clip(v[i]->r, v[i]->g, v[i]->b, v[i]->s, v[i]->t, clip[i][0], clip[i][1], clip[i][2],
+                           clip[i][3]);
+    }
     ge_gx1(GX_MTX_POP, 1);
     ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
     ge_gx1(GX_MTX_POP, 1);
@@ -649,10 +675,18 @@ static void rect(void *ctx, const GeRect *r) {
     int32_t y0 = w - (int32_t)(((int64_t)r->y0 * w + 95) / 96), y1 = w - (int32_t)(((int64_t)r->y1 * w + 95) / 96);
     ge_gx1(GX_MTX_MODE, GL_PROJECTION);
     /* ul, ll, lr, ur: counter-clockwise on screen */
-    ge_vertex_clip(r->r, r->g, r->b, r->s[0], r->t[0], x0, y0, 0, w);
-    ge_vertex_clip(r->r, r->g, r->b, r->s[2], r->t[2], x0, y1, 0, w);
-    ge_vertex_clip(r->r, r->g, r->b, r->s[3], r->t[3], x1, y1, 0, w);
-    ge_vertex_clip(r->r, r->g, r->b, r->s[1], r->t[1], x1, y0, 0, w);
+    const int32_t c0[4] = {x0, y0, 0, w}, c1[4] = {x1, y0, 0, w}, c2[4] = {x0, y1, 0, w};
+    if (ge_clip_basis(c0, c1, c2)) {
+        ge_clip_vtx(r->r, r->g, r->b, r->s[0], r->t[0], 0, 0);
+        ge_clip_vtx(r->r, r->g, r->b, r->s[2], r->t[2], 0, 1);
+        ge_clip_vtx(r->r, r->g, r->b, r->s[3], r->t[3], 1, 1);
+        ge_clip_vtx(r->r, r->g, r->b, r->s[1], r->t[1], 1, 0);
+    } else {
+        ge_vertex_clip(r->r, r->g, r->b, r->s[0], r->t[0], x0, y0, 0, w);
+        ge_vertex_clip(r->r, r->g, r->b, r->s[2], r->t[2], x0, y1, 0, w);
+        ge_vertex_clip(r->r, r->g, r->b, r->s[3], r->t[3], x1, y1, 0, w);
+        ge_vertex_clip(r->r, r->g, r->b, r->s[1], r->t[1], x1, y0, 0, w);
+    }
     ge_gx1(GX_MTX_POP, 1);
     ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
     ge_gx1(GX_MTX_POP, 1);

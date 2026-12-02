@@ -8,6 +8,8 @@
 void ge_gx1(uint32_t id, uint32_t p);
 void ge_vertex_clip(uint8_t r, uint8_t g, uint8_t b, int16_t s, int16_t t, int32_t x, int32_t y, int32_t z, int32_t w);
 void ge_cpu_clip(const GeVtx *v, int32_t c[4]);
+int ge_clip_basis(const int32_t c0[4], const int32_t c1[4], const int32_t c2[4]);
+void ge_clip_vtx(uint8_t r, uint8_t g, uint8_t b, int16_t s, int16_t t, int u, int v);
 #define GX_MTX_MODE 0x10
 #define GX_MTX_PUSH 0x11
 #define GX_MTX_POP 0x12

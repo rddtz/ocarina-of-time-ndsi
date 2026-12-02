@@ -120,7 +120,17 @@ static void layer_tri(const LVtx *a, const LVtx *b, const LVtx *c, int lab, int 
     }
     sLayerPieces++;
     ge_nds_layer_stats[0]++;
-    emit_layer(a), emit_layer(b), emit_layer(c);
+    int32_t d = sDepth, c0[4], c1[4], c2[4];
+    c0[0] = mul_div(a->c[0], d, a->c[3]), c0[1] = mul_div(a->c[1], d, a->c[3]), c0[2] = 0, c0[3] = d;
+    c1[0] = mul_div(b->c[0], d, b->c[3]), c1[1] = mul_div(b->c[1], d, b->c[3]), c1[2] = 0, c1[3] = d;
+    c2[0] = mul_div(c->c[0], d, c->c[3]), c2[1] = mul_div(c->c[1], d, c->c[3]), c2[2] = 0, c2[3] = d;
+    if (ge_clip_basis(c0, c1, c2)) { /* one matrix for the piece (the same clip coordinates as emit_layer) */
+        ge_clip_vtx((uint8_t)a->r, (uint8_t)a->g, (uint8_t)a->b, (int16_t)a->s, (int16_t)a->t, 0, 0);
+        ge_clip_vtx((uint8_t)b->r, (uint8_t)b->g, (uint8_t)b->b, (int16_t)b->s, (int16_t)b->t, 1, 0);
+        ge_clip_vtx((uint8_t)c->r, (uint8_t)c->g, (uint8_t)c->b, (int16_t)c->s, (int16_t)c->t, 0, 1);
+    } else {
+        emit_layer(a), emit_layer(b), emit_layer(c);
+    }
 }
 
 void ge_layer_triangle(const GeVtx *const v[3], int32_t depth) {
