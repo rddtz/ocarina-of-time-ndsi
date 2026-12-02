@@ -139,7 +139,8 @@ $(BUILD)/nds/%.itcm.o: $(ROOT)/%.c
 $(BUILD)/fp/%.itcm.o: $(LIBGCC)
 	@mkdir -p $(dir $@)
 	cd $(dir $@) && $(DEVKITARM)/bin/arm-none-eabi-ar x $(LIBGCC) $*.o && \
-	  $(DEVKITARM)/bin/arm-none-eabi-objcopy -W __aeabi_i2f -W __floatsisf -W __aeabi_ui2f -W __floatunsisf $*.o $*.itcm.o && \
+	  $(DEVKITARM)/bin/arm-none-eabi-objcopy -W __aeabi_i2f -W __floatsisf -W __aeabi_ui2f -W __floatunsisf \
+	    -W __aeabi_fcmpeq -W __aeabi_fcmplt -W __aeabi_fcmple -W __aeabi_fcmpge -W __aeabi_fcmpgt $*.o $*.itcm.o && \
 	  rm $*.o
 
 $(BUILD)/nds/%.o: $(ROOT)/%.c
