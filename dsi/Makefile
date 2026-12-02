@@ -96,6 +96,8 @@ GLUE_OBJS := $(patsubst $(ROOT)/%.c,$(BUILD)/glue/%.o,$(GLUE_SRCS))
 # calico's ds9.ld places files named *.itcm.* there
 REND_HOT  := $(addprefix $(REND)/src/,rsp_decode.c rsp_cc.c ge_nds.c rsp_light.c \
              $(if $(DSI_CONSOLE),,tex_cache.c)) # debug console builds: stats timing takes the room of tex_cache.c
+# platform code that runs from ITCM too: int -> float conversions (dsi_fp.c)
+REND_HOT  += $(ROOT)/dsi/src/dsi_fp.c
 NDS_OBJS  := $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.o,$(filter-out $(REND_HOT),$(NDS_SRCS))) \
              $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.itcm.o,$(REND_HOT))
 # single-precision soft-float (ARM code in libgcc), called all over the game logic: from ITCM too, as copies of
@@ -136,7 +138,9 @@ $(BUILD)/nds/%.itcm.o: $(ROOT)/%.c
 
 $(BUILD)/fp/%.itcm.o: $(LIBGCC)
 	@mkdir -p $(dir $@)
-	cd $(dir $@) && $(DEVKITARM)/bin/arm-none-eabi-ar x $(LIBGCC) $*.o && mv $*.o $*.itcm.o
+	cd $(dir $@) && $(DEVKITARM)/bin/arm-none-eabi-ar x $(LIBGCC) $*.o && \
+	  $(DEVKITARM)/bin/arm-none-eabi-objcopy -W __aeabi_i2f -W __floatsisf -W __aeabi_ui2f -W __floatunsisf $*.o $*.itcm.o && \
+	  rm $*.o
 
 $(BUILD)/nds/%.o: $(ROOT)/%.c
 	@mkdir -p $(dir $@)
