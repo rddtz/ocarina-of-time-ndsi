@@ -69,6 +69,12 @@ static int tile_axis(int c, int cm, int mask, int n) {
     return c < n ? c : n - 1;
 }
 
+/* a bake that should have happened did not (this frame only, e.g. staging full) */
+static const GeTex *bake_fail(RspState *st) {
+    st->tcache->degraded++;
+    return 0;
+}
+
 const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     CcInputs in;
     for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i], in.shade[i] = 255;
@@ -152,12 +158,13 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     if (sBudgetFrame != st->tcache->frame) sBudgetFrame = st->tcache->frame, sBudgetUsed = 0;
     if (sBudgetUsed + n > BAKE_BUDGET_TEXELS) {
         sStat[3]++;
+        st->tcache->degraded++;
         return 0;
     }
-    if (tex_decode_rgba8888(&d0, sRgba0, BAKE_MAX_TEXELS)) return 0;
+    if (tex_decode_rgba8888(&d0, sRgba0, BAKE_MAX_TEXELS)) return bake_fail(st);
     /* two texels: TEXEL1 decoded into sOut, the result written over TEXEL0 */
     uint8_t *out = mask == 3 ? sRgba0 : sOut;
-    if (mask == 3 && tex_decode_rgba8888(&d1, sOut, BAKE_MAX_TEXELS)) return 0;
+    if (mask == 3 && tex_decode_rgba8888(&d1, sOut, BAKE_MAX_TEXELS)) return bake_fail(st);
     sBudgetUsed += n;
 
     /* per channel: texel' = f(t) * 255 / f(1), as 16.16 reciprocals */
@@ -201,19 +208,19 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     /* packed in place at the staging head (tex_cache_stage(c, 0)), then reserved */
     if (tex_has_partial_alpha(out, (int)n)) {
         uint16_t qpal[32];
-        if (tex_quant_a3i5(out, d0.width, d0.height, sIdx, qpal)) return 0;
+        if (tex_quant_a3i5(out, d0.width, d0.height, sIdx, qpal)) return bake_fail(st);
         uint8_t *dst = tex_cache_stage(st->tcache, 0);
         if (!dst || tex_pack_indices(sIdx, d0.width, d0.height, GE_TEX_A3I5, dst,
                                      TEX_STAGE_BYTES - st->tcache->stage_used, &p))
-            return 0;
-        if (!tex_cache_stage(st->tcache, p.bytes)) return 0;
+            return bake_fail(st);
+        if (!tex_cache_stage(st->tcache, p.bytes)) return bake_fail(st);
         pal_bytes = sizeof qpal;
         pal = (uint16_t *)(void *)tex_cache_stage(st->tcache, pal_bytes);
-        if (!pal) return 0;
+        if (!pal) return bake_fail(st);
         memcpy(pal, qpal, sizeof qpal);
         const GeTex *t = tex_cache_put(st->tcache, &k, dst, &p, pal, pal_bytes, sPrev[slot].tex);
         sPrev[slot].tex = t;
-        if (!t) return 0;
+        if (!t) return bake_fail(st);
         GeTex *m = (GeTex *)t;
         m->repeat_s = !(d0.cms & G_TX_CLAMP) && d0.masks, m->repeat_t = !(d0.cmt & G_TX_CLAMP) && d0.maskt;
         m->mirror_s = (d0.cms & G_TX_MIRROR) && d0.masks, m->mirror_t = (d0.cmt & G_TX_MIRROR) && d0.maskt;
@@ -222,11 +229,11 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     }
     uint8_t *dst = tex_cache_stage(st->tcache, 0);
     if (!dst || tex_pack(out, d0.width, d0.height, GE_TEX_RGB5A1, dst, TEX_STAGE_BYTES - st->tcache->stage_used, &p))
-        return 0;
-    if (!tex_cache_stage(st->tcache, p.bytes)) return 0;
+        return bake_fail(st);
+    if (!tex_cache_stage(st->tcache, p.bytes)) return bake_fail(st);
     const GeTex *t = tex_cache_put(st->tcache, &k, dst, &p, 0, 0, sPrev[slot].tex);
     sPrev[slot].tex = t;
-    if (!t) return 0;
+    if (!t) return bake_fail(st);
     GeTex *m = (GeTex *)t;
     m->repeat_s = !(d0.cms & G_TX_CLAMP) && d0.masks, m->repeat_t = !(d0.cmt & G_TX_CLAMP) && d0.maskt;
     m->mirror_s = (d0.cms & G_TX_MIRROR) && d0.masks, m->mirror_t = (d0.cmt & G_TX_MIRROR) && d0.maskt;

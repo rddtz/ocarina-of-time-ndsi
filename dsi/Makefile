@@ -46,6 +46,12 @@ NDS_CFLAGS := $(ARCH) -std=gnu11 -O2 -Wall -ffunction-sections -fdata-sections -
               -I$(REND)/include -I$(REND)/src -I$(ROOT)/dsi/src -I$(GAME)/include
 # NDS_EXTRA: renderer/platform debug defines, e.g. NDS_EXTRA=-DRSP_TP_LOG=20
 NDS_CFLAGS += $(NDS_EXTRA)
+# GEO_CACHE=1: static room geometry kept as GE commands and sent again by DMA (renderer/src/geo_cache.c)
+GEO_CACHE ?= 0
+ifeq ($(GEO_CACHE),1)
+NDS_CFLAGS  += -DGEO_CACHE
+$(BUILD)/glue/dsi/src/game/dsi_gfx.o: GAME_CFLAGS += -DGEO_CACHE
+endif
 # DSI_KEYS: scripted input for unattended tests, "frame:keys:frames;..." (keys: A B S=start Z R X Y E=select U D L G=right)
 ifneq ($(DSI_KEYS),)
 NDS_CFLAGS += -DDSI_AUTOKEYS='"$(DSI_KEYS)"'

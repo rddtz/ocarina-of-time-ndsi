@@ -9,6 +9,7 @@
 #include <nds.h>
 #include "tex_pack.h"
 #include "tex_quant.h"
+#include "geo_cache.h"
 
 static RspState sRsp __attribute__((section(".sbss")));
 static TexCache sTex;
@@ -56,6 +57,10 @@ void gfx_init(void) {
     tex_cache_init(&sTex, ge_nds_backend());
     sTex.vram_bytes = (uint32_t)ge_nds_vram_banks * 128u * 1024u;
     rsp_set_tex_cache(&sRsp, &sTex);
+#ifdef GEO_CACHE
+    geo_init(&sRsp);
+    geo_backends_init();
+#endif
     vblank_worker_start();
 }
 
@@ -197,6 +202,9 @@ void gfx_counts_take(unsigned out[3]) {
 void gfx_nds_invalidate_range(const void *start, uint32_t size) {
     tex_cache_invalidate_range(&sTex, start, size);
     rdp_tlut_invalidate_range(start, size);
+#ifdef GEO_CACHE
+    geo_invalidate_range(start, size);
+#endif
 }
 
 /* the per-frame graphics pool: palettes built there change at the same address */

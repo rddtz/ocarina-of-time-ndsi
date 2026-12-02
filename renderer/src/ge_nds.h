@@ -23,4 +23,23 @@ void ge_nds_ram_take(unsigned out[3]);
 /* latest scanline seen at the end of the VBlank texture copy since the last call */
 unsigned ge_nds_sync_line_take(void);
 
+#ifdef GEO_CACHE
+/* the backend state a cached block leaves behind (geo_cache.c) */
+typedef struct {
+    int cull, alpha, poly_fog, poly_equal, depth_mode;
+    int32_t depth;
+    int32_t mv[16];
+    uint32_t texparam, pltt;
+} GeNdsState;
+void ge_nds_state_get(GeNdsState *s);
+void ge_nds_state_set(const GeNdsState *s);
+unsigned ge_nds_poly_world_next(void);
+void ge_nds_rec_triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c);
+int ge_nds_dma_busy(void);
+void ge_nds_dma_wait(void);
+void ge_nds_dma_send(const uint32_t *w, uint32_t n);
+void ge_nds_dc_flush(const void *p, uint32_t bytes);
+#define GE_POLY_ID_WORLD 48 /* ge_nds.c POLY_ID_WORLD */
+#endif
+
 #endif

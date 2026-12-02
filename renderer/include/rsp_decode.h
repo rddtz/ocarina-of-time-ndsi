@@ -123,6 +123,13 @@ typedef struct {
     uint8_t pend_lo, pend_n;     /* the slots of the last G_VTX (skeleton seams, rsp_rebase.c) */
     int8_t lookat[2][3];         /* G_MV_LOOKATX / Y directions (G_TEXTURE_GEN), 0 until the game loads one; last:
                                   * the hot fields keep their offsets */
+    /* static geometry cache (geo_cache.c); geo_rec first: geo_cache.c keys blocks on the fields before it */
+    uint8_t geo_rec;             /* recording a block */
+    uint8_t geo_on;              /* the cache is set up */
+    int8_t geo_dyn;              /* depth a call into a per-frame list returns to (a start point), -1 none */
+    int8_t geo_d0;               /* recording: the depth the block began at */
+    uint8_t geo_resume;          /* triangles were drawn live: the next state command may start a block */
+    uint32_t geo_static;         /* bit d: the display list at depth d is in static memory */
 } RspState;
 
 void rsp_init(RspState *st, const GeBackend *be, RspResolve resolve);

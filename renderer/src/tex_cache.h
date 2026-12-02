@@ -28,6 +28,7 @@ typedef struct {
     uint32_t pal_bytes; /* 0: no palette of its own */
     uint32_t pal_hash; /* palette content hash: identical palettes share one VRAM slot */
     uint32_t last_frame;
+    uint32_t gen; /* changes whenever the entry is filled or invalidated (geo_cache.c checks its blocks' textures) */
     uint8_t used;
 } TexEntry;
 
@@ -48,6 +49,10 @@ typedef struct TexCache {
     uint32_t frame;
     uint32_t stage_used;
     TexCacheStats stats;
+    uint32_t gen;      /* last TexEntry gen given */
+    TexEntry **log;    /* geo_cache.c recording: every entry used is appended here */
+    uint32_t log_n, log_max;
+    uint32_t degraded; /* events that drew a frame other than the cache-warm way (fails, bake budget) */
     struct {
         const uint16_t *tlut;
         uint32_t n, gen, hash;

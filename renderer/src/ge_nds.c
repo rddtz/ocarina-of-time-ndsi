@@ -98,8 +98,21 @@ static int gx_idle(void) {
     return !(GFX_STATUS & (0x1FFu << 16));
 }
 
+#ifdef GEO_CACHE
+/* geo_cache.c recording a block: commands go to its buffer instead */
+extern u32 *ge_rec_ptr;
+void ge_rec_gx1(u32 id, u32 p);
+void ge_rec_mtx(const int32_t m[16]);
+#endif
+
 /* command id -> its register (0x04000400 + id * 4); a parameterless command takes any value */
 __attribute__((noinline)) void ge_gx1(u32 id, u32 p) {
+#ifdef GEO_CACHE
+    if (__builtin_expect(ge_rec_ptr != 0, 0)) {
+        ge_rec_gx1(id, p);
+        return;
+    }
+#endif
     *(vu32 *)(0x04000400 + id * 4) = p;
 }
 
@@ -111,6 +124,12 @@ static inline void gx_vertex(uint8_t r, uint8_t g, uint8_t b, int16_t s, int16_t
 }
 
 static void gx_mtx4x4(const int32_t m[16]) {
+#ifdef GEO_CACHE
+    if (__builtin_expect(ge_rec_ptr != 0, 0)) {
+        ge_rec_mtx(m);
+        return;
+    }
+#endif
     for (int i = 0; i < 16; i++) MATRIX_LOAD4x4 = m[i];
 }
 #endif
@@ -120,6 +139,7 @@ static void gx0(u32 id) {
 }
 
 static int sCull = GE_CULL_NONE, sAlpha = 31;
+extern uint32_t ge_nds_texparam, ge_nds_pltt;
 static int sVp[4] = {0, 0, 256, 192};
 
 static struct {
@@ -610,6 +630,83 @@ __attribute__((noinline)) static void triangle_other(const GeVtx *a, const GeVtx
     ge_gx1(GX_MTX_POP, 1);
 }
 
+#ifdef GEO_CACHE
+/* geo_cache.c: the triangle of the recording backend. Game-depth triangles go to the block's buffer as packed
+ * vertices (color, texture coordinate, v16); anything else (layers, decals, off-screen targets) depends on the
+ * camera or the frame: the recording is abandoned and the triangle drawn as usual. */
+u32 *ge_rec_take(u32 n);
+void geo_rec_abort(void);
+GE_COLD void ge_nds_rec_triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c) {
+    if (ge_rec_ptr && !ge_portal_rec && sDepthMode == GE_DEPTH_GAME) {
+        u32 *q = ge_rec_take(15);
+        if (q) {
+            extern void geo_rec_colors(const u32 *q, const GeVtx *a, const GeVtx *b, const GeVtx *c);
+            const GeVtx *v[3] = {a, b, c};
+            typedef u32 __attribute__((may_alias)) WordA;
+            for (int i = 0; i < 3; i++, q += 5) {
+                const WordA *w = (const WordA *)v[i];
+                u32 col = w[2];
+                q[0] = GX_COLOR | GX_TEXCOORD << 8 | GX_VTX_16 << 16;
+                q[1] = (col >> 3 & 0x1F) | (col >> 6 & 0x3E0) | (col >> 9 & 0x7C00);
+                q[2] = w[1];
+                q[3] = w[0];
+                q[4] = (u16)v[i]->z;
+            }
+            geo_rec_colors(q - 15, a, b, c);
+            return;
+        }
+    }
+    if (ge_rec_ptr) {
+        geo_rec_abort();
+    }
+    triangle(ctx, a, b, c);
+}
+
+/* the backend state a block leaves behind (geo_cache.c restores it when it replays the block) */
+GE_COLD void ge_nds_state_get(GeNdsState *s) {
+    s->cull = sCull, s->alpha = sAlpha, s->poly_fog = sPolyFog, s->poly_equal = sPolyEqual;
+    s->depth_mode = sDepthMode, s->depth = sDepth;
+    for (int i = 0; i < 16; i++) s->mv[i] = sMv[i];
+    s->texparam = ge_nds_texparam, s->pltt = ge_nds_pltt;
+}
+
+GE_COLD void ge_nds_state_set(const GeNdsState *s) {
+    sCull = s->cull, sAlpha = s->alpha, sPolyFog = s->poly_fog, sPolyEqual = s->poly_equal;
+    sDepthMode = s->depth_mode, sDepth = s->depth;
+    for (int i = 0; i < 16; i++) sMv[i] = s->mv[i];
+    sClipDirty = 1;
+    ge_nds_texparam = s->texparam, ge_nds_pltt = s->pltt;
+}
+
+/* cached blocks go to the GXFIFO by DMA (channel 1: calico uses 0 and 3), in the background */
+#define GEO_DMA 1
+GE_COLD int ge_nds_dma_busy(void) {
+    return (DMA_CR(GEO_DMA) & DMA_BUSY) != 0;
+}
+
+GE_COLD void ge_nds_dma_wait(void) {
+    while (DMA_CR(GEO_DMA) & DMA_BUSY) {}
+}
+
+/* words must be out of the data cache (ge_nds_dc_flush) */
+GE_COLD void ge_nds_dma_send(const u32 *w, u32 n) {
+    while (DMA_CR(GEO_DMA) & DMA_BUSY) {}
+    if (!n) return;
+    DMA_SRC(GEO_DMA) = (u32)w;
+    DMA_DEST(GEO_DMA) = 0x4000400;
+    DMA_CR(GEO_DMA) = DMA_FIFO | n;
+}
+
+GE_COLD void ge_nds_dc_flush(const void *p, u32 bytes) {
+    DC_FlushRange(p, bytes);
+}
+
+/* the next world polygon ID, as poly_fmt takes it */
+GE_COLD unsigned ge_nds_poly_world_next(void) {
+    return sPolyId = sPolyId + 1 < POLY_ID_WORLD ? sPolyId + 1 : 0;
+}
+#endif
+
 static void tex_upload(void *ctx, uint32_t vram_off, const void *data, uint32_t bytes) {
     (void)ctx;
     if (sQueued == QUEUE_MAX) {
@@ -659,8 +756,8 @@ static void bind_texture(void *ctx, const GeTex *t) {
 extern void dsi_print(const char *s) __attribute__((weak));
 int ge_nds_dump_rects;
 
-/* Screen quad over the full screen, at its layer depth. */
-static void rect(void *ctx, const GeRect *r) {
+/* Screen quad over the full screen, at its layer depth. A few dozen per frame: main RAM. */
+GE_COLD static void rect(void *ctx, const GeRect *r) {
     (void)ctx;
     if (ge_nds_dump_rects > 0 && dsi_print) {
         char b[96];

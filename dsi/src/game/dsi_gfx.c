@@ -284,6 +284,12 @@ void PortGfx_RunTask(OSTask *task) {
               int i; for (i = 0; i < 7; i++) PortDbgX(nm[i], sSumPr[i] / 2010);
               PortDbgX("SUM shades/vtx/cc/tris", sCnt[0] << 16 | sCnt[1]); PortDbgX("SUM cc/tris", sCnt[2] << 16 | sCnt[3]); }
 #endif
+#ifdef GEO_CACHE
+            { extern unsigned geo_stats[8];
+              PortDbgX("GEO blocks/tris per f", (geo_stats[0] / 60) << 16 | geo_stats[1] / 60);
+              geo_stats[0] = geo_stats[1] = 0;
+              PortDbgX("GEO recorded/aborted", geo_stats[2] << 16 | geo_stats[3]); }
+#endif
             PortDbgX(" audio us/frame", gDsiAudioCycles / 2010);
             PortDbgX(" audio underruns", gDsiAudioUnderruns);
             PortDbgX(" audio drops", gDsiAudioDrops);

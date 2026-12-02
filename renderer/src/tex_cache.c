@@ -220,12 +220,22 @@ static void log_miss(const TexDesc *d, const char *what, uint32_t stage) {
     dsi_print(b);
 }
 
+/* geo_cache.c records which entries a block uses */
+static void log_use(TexCache *c, TexEntry *e) {
+    if (!c->log) return;
+    for (uint32_t i = 0; i < c->log_n; i++)
+        if (c->log[i] == e) return;
+    if (c->log_n < c->log_max) c->log[c->log_n++] = e;
+    else c->degraded++; /* too many to check: the block is not kept */
+}
+
 static TexEntry *lookup(TexCache *c, const TexKey *k, uint32_t h) {
     for (uint32_t i = h & (TEX_HASH_SLOTS - 1); c->slot[i] >= 0; i = (i + 1) & (TEX_HASH_SLOTS - 1)) {
         TexEntry *e = &c->e[c->slot[i]];
         if (e->used && same_key(&e->key, k)) {
             e->last_frame = c->frame;
             c->stats.hits++;
+            log_use(c, e);
             return e;
         }
     }
@@ -253,12 +263,12 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     if (paletted) {
         int fmt = d->siz == G_IM_SIZ_4b ? GE_TEX_PAL16 : GE_TEX_PAL256;
         if (tex_decode_ci_indices(d, c->rgba, TEX_DECODE_MAX_TEXELS * 4)) {
-            c->stats.fails++, c->stats.fail_decode++;
+            c->degraded++, c->stats.fails++, c->stats.fail_decode++;
             log_miss(d, "FAIL dec", c->stage_used);
             return 0;
         }
         if (tex_pack_indices(c->rgba, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p)) {
-            c->stats.fails++, c->stats.fail_pack++;
+            c->degraded++, c->stats.fails++, c->stats.fail_pack++;
             log_miss(d, "FAIL pack", c->stage_used);
             return 0;
         }
@@ -267,7 +277,7 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
         pal = (uint16_t *)stage_take(c, pal_bytes);
         if (!pal) {
             c->stage_used = stage_mark;
-            c->stats.fails++, c->stats.fail_pack++;
+            c->degraded++, c->stats.fails++, c->stats.fail_pack++;
             log_miss(d, "FAIL pack", c->stage_used);
             return 0;
         }
@@ -279,7 +289,7 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
         /* direct color (RGBA, I, IA): the format by tex_choose_format */
         uint32_t n = (uint32_t)d->width * d->height;
         if (tex_decode_rgba8888(d, c->rgba, TEX_DECODE_MAX_TEXELS)) {
-            c->stats.fails++, c->stats.fail_decode++;
+            c->degraded++, c->stats.fails++, c->stats.fail_decode++;
             log_miss(d, "FAIL dec", c->stage_used);
             return 0;
         }
@@ -288,14 +298,14 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
         int ncol = 0, c0t = 0;
         int fmt = tex_choose_format(d, c->rgba, (int)n, idx, qpal, &ncol, &c0t);
         if (fmt < 0) {
-            c->stats.fails++, c->stats.fail_pack++;
+            c->degraded++, c->stats.fails++, c->stats.fail_pack++;
             log_miss(d, "FAIL pack", c->stage_used);
             return 0;
         }
         int r = ncol ? tex_pack_indices(idx, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p)
                      : tex_pack(c->rgba, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p);
         if (r) {
-            c->stats.fails++, c->stats.fail_pack++;
+            c->degraded++, c->stats.fails++, c->stats.fail_pack++;
             log_miss(d, "FAIL pack", c->stage_used);
             return 0;
         }
@@ -305,7 +315,7 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
             pal = (uint16_t *)stage_take(c, pal_bytes);
             if (!pal) {
                 c->stage_used = stage_mark;
-                c->stats.fails++, c->stats.fail_pack++;
+                c->degraded++, c->stats.fails++, c->stats.fail_pack++;
                 return 0;
             }
             memcpy(pal, qpal, pal_bytes);
@@ -322,7 +332,7 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     else if (off >= 0 && pal) poff = pal_alloc(c, pal_bytes);
     if (off < 0 || poff < 0) {
         c->stage_used = stage_mark;
-        c->stats.fails++, c->stats.fail_vram++;
+        c->degraded++, c->stats.fails++, c->stats.fail_vram++;
         if (!e) c->stats.fail_entry++;
         else if (off >= 0) c->stats.fail_pal++;
         log_miss(d, "FAIL vram", c->stage_used);
@@ -330,6 +340,8 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     }
 
     e->key = k;
+    e->gen = ++c->gen;
+    log_use(c, e);
     e->bytes = p.bytes;
     e->pal_bytes = pal ? pal_bytes : 0;
     e->pal_hash = phash;
@@ -378,7 +390,7 @@ const GeTex *tex_cache_put(TexCache *c, const TexKey *k, const uint8_t *data, co
         int64_t poff = 0;
         if (off >= 0 && pal) poff = pal_alloc(c, pal_bytes);
         if (off < 0 || poff < 0) {
-            c->stats.fails++, c->stats.fail_vram++;
+            c->degraded++, c->stats.fails++, c->stats.fail_vram++;
             if (!e) c->stats.fail_entry++;
             else if (off >= 0) c->stats.fail_pal++;
             return 0;
@@ -387,6 +399,8 @@ const GeTex *tex_cache_put(TexCache *c, const TexKey *k, const uint8_t *data, co
         e->tex.pal_off = pal ? (uint32_t)poff : 0;
     }
     e->key = *k;
+    e->gen = ++c->gen;
+    log_use(c, e);
     e->bytes = p->bytes;
     e->pal_bytes = pal ? pal_bytes : 0;
     /* never shared: its palette changes with every rebuild. A hash left by the entry's previous texture made
@@ -414,6 +428,6 @@ void tex_cache_invalidate_range(TexCache *c, const void *start, uint32_t size) {
         /* a texture whose source starts in the range (glyph slots, do-action labels, rewritten buffers): no
          * lookup may find it again; its VRAM stays reserved like any entry until the ring reclaims it, so
          * polygons of the frame being built that use it keep their texels */
-        if (e->used && e->key.addr >= lo && e->key.addr < hi) e->key.addr = (const uint8_t *)1, e->key.tlut_hash = 0;
+        if (e->used && e->key.addr >= lo && e->key.addr < hi) e->key.addr = (const uint8_t *)1, e->key.tlut_hash = 0, e->gen = ++c->gen;
     }
 }
