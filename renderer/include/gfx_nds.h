@@ -18,6 +18,8 @@ void gfx_prof_take(unsigned out[7]); /* vtx, tri, tex, mtx, whole list, shade, g
 void gfx_tex_fail_detail(unsigned *decode, unsigned *pack, unsigned *vram);
 /* the frame being built is captured; rects textured from [dst, dst + bytes) show the capture afterwards */
 void gfx_capture_request(const void *dst, unsigned bytes);
+/* frame skip: 1 while the next frame must be drawn (a display capture requested or in progress) */
+int gfx_skip_blocked(void);
 void gfx_tex_stats(unsigned *hits, unsigned *misses, unsigned *fails); /* totals since gfx_init */
 /* palettes loaded from [start, start + size) may change in place (the per-frame graphics pool) */
 void gfx_nds_set_volatile_range(const void *start, unsigned size);

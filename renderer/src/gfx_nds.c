@@ -75,6 +75,12 @@ void gfx_capture_request(const void *dst, unsigned bytes) {
     sCapReqBytes = bytes;
 }
 
+/* a capture runs over the requesting frame and the next one (capture_frame): neither may be skipped, as the
+ * 3DS port never skips a frame the game reads back (3ds_main.c, Port3ds_InterpBlocked) */
+int gfx_skip_blocked(void) {
+    return sCapReq != 0 || sCapState == 1;
+}
+
 static void capture_frame(void) {
     uint32_t full = (uint32_t)ge_nds_vram_banks * 128u * 1024u;
     if (sCapReq) {
