@@ -5,15 +5,6 @@
 #include "ge_layer.h"
 #include "rdiv.h"
 
-static int32_t sat(int64_t v) {
-    return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : (int32_t)v;
-}
-
-/* v * num / den (den > 0) */
-static int32_t mul_div(int32_t v, int32_t num, int32_t den) {
-    return sat(div64((int64_t)v * num, den));
-}
-
 /* No-z layers (FLAT, FAR): the N64 paints these in order; the DS orders by depth only. A triangle sent with one
  * W for all its vertices (a layer) is ordered exactly but its texture turns affine, so a triangle whose W
  * varies (sky boxes: big faces, some reaching behind the camera) is first clipped to the view (W > 0 and the
@@ -22,6 +13,8 @@ static int32_t mul_div(int32_t v, int32_t num, int32_t den) {
 typedef struct {
     int32_t c[4];
     int32_t s, t, r, g, b;
+    int32_t px, py; /* X, Y scaled to the layer's W (proj), valid with pv */
+    int32_t pv;
 } LVtx;
 
 #define LAYER_W_MIN 64     /* near clip, 20.12 */
@@ -60,6 +53,7 @@ static void lerp_raw(const LVtx *a, const LVtx *b, int32_t da, int32_t db, LVtx 
         o->r = a->r + (int32_t)((int64_t)(b->r - a->r) * m / 2);
         o->g = a->g + (int32_t)((int64_t)(b->g - a->g) * m / 2);
         o->b = a->b + (int32_t)((int64_t)(b->b - a->b) * m / 2);
+        o->pv = 0;
         return;
     }
     RDiv k;
@@ -70,6 +64,7 @@ static void lerp_raw(const LVtx *a, const LVtx *b, int32_t da, int32_t db, LVtx 
     o->r = a->r + rdiv_q(&k, (int64_t)(b->r - a->r) * da);
     o->g = a->g + rdiv_q(&k, (int64_t)(b->g - a->g) * da);
     o->b = a->b + rdiv_q(&k, (int64_t)(b->b - a->b) * da);
+    o->pv = 0;
 }
 
 static int32_t plane_dist(const LVtx *v, int p) {
@@ -98,10 +93,18 @@ static int clip_poly(LVtx *v, int n, LVtx *tmp) {
     return n;
 }
 
-static void emit_layer(const LVtx *v) {
-    int32_t d = sDepth;
-    ge_vertex_clip((uint8_t)v->r, (uint8_t)v->g, (uint8_t)v->b, (int16_t)v->s, (int16_t)v->t,
-                mul_div(v->c[0], d, v->c[3]), mul_div(v->c[1], d, v->c[3]), 0, d);
+/* once per vertex, the pieces around it share it; X and Y share the reciprocal of W (rdiv.h: as mul_div) */
+static void proj(LVtx *v) {
+    if (v->pv) return;
+    RDiv k;
+    rdiv_init(&k, v->c[3]);
+    v->px = rdiv_q(&k, (int64_t)v->c[0] * sDepth), v->py = rdiv_q(&k, (int64_t)v->c[1] * sDepth);
+    v->pv = 1;
+}
+
+static void emit_layer(LVtx *v) {
+    proj(v);
+    ge_vertex_clip((uint8_t)v->r, (uint8_t)v->g, (uint8_t)v->b, (int16_t)v->s, (int16_t)v->t, v->px, v->py, 0, sDepth);
 }
 
 /* Pieces must meet without T-junctions (cracks show the clear color): an edge is halved by a rule of its own
@@ -112,7 +115,7 @@ static int edge_split(const LVtx *a, const LVtx *b, int level) {
     return level < LAYER_EDGE_LEVELS && (int64_t)hi * 8 > (int64_t)lo * LAYER_RATIO_N;
 }
 
-static void layer_tri(const LVtx *a, const LVtx *b, const LVtx *c, int lab, int lbc, int lca) {
+static void layer_tri(LVtx *a, LVtx *b, LVtx *c, int lab, int lbc, int lca) {
     int sab = edge_split(a, b, lab), sbc = edge_split(b, c, lbc), sca = edge_split(c, a, lca);
     if ((sab || sbc || sca) && sLayerPieces < LAYER_PIECES_MAX) {
         /* the splittable edge with the largest W difference; winding kept */
@@ -135,9 +138,10 @@ static void layer_tri(const LVtx *a, const LVtx *b, const LVtx *c, int lab, int 
     sLayerPieces++;
     ge_nds_layer_stats[0]++;
     int32_t d = sDepth, c0[4], c1[4], c2[4];
-    c0[0] = mul_div(a->c[0], d, a->c[3]), c0[1] = mul_div(a->c[1], d, a->c[3]), c0[2] = 0, c0[3] = d;
-    c1[0] = mul_div(b->c[0], d, b->c[3]), c1[1] = mul_div(b->c[1], d, b->c[3]), c1[2] = 0, c1[3] = d;
-    c2[0] = mul_div(c->c[0], d, c->c[3]), c2[1] = mul_div(c->c[1], d, c->c[3]), c2[2] = 0, c2[3] = d;
+    proj(a), proj(b), proj(c);
+    c0[0] = a->px, c0[1] = a->py, c0[2] = 0, c0[3] = d;
+    c1[0] = b->px, c1[1] = b->py, c1[2] = 0, c1[3] = d;
+    c2[0] = c->px, c2[1] = c->py, c2[2] = 0, c2[3] = d;
     if (ge_clip_basis(c0, c1, c2)) { /* one matrix for the piece (the same clip coordinates as emit_layer) */
         ge_clip_vtx((uint8_t)a->r, (uint8_t)a->g, (uint8_t)a->b, (int16_t)a->s, (int16_t)a->t, 0, 0);
         ge_clip_vtx((uint8_t)b->r, (uint8_t)b->g, (uint8_t)b->b, (int16_t)b->s, (int16_t)b->t, 1, 0);
@@ -153,6 +157,7 @@ void ge_layer_triangle(const GeVtx *const v[3], int32_t depth) {
     for (int i = 0; i < 3; i++) {
         ge_cpu_clip(v[i], p[i].c);
         p[i].s = v[i]->s, p[i].t = v[i]->t, p[i].r = v[i]->r, p[i].g = v[i]->g, p[i].b = v[i]->b;
+        p[i].pv = 0;
     }
     int n = 3;
     int out_any = 0, out_all = 31; /* the planes one / all three vertices are outside of */
