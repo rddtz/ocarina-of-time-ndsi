@@ -33,7 +33,7 @@ typedef struct {
 } GeNdsState;
 void ge_nds_state_get(GeNdsState *s);
 void ge_nds_state_set(const GeNdsState *s);
-unsigned ge_nds_poly_world_next(void);
+unsigned ge_nds_poly_world_take(unsigned n);
 void ge_nds_rec_triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c);
 int ge_nds_dma_busy(void);
 void ge_nds_dma_wait(void);

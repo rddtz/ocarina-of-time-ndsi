@@ -751,9 +751,11 @@ GE_COLD void ge_nds_dc_flush(const void *p, u32 bytes) {
     DC_FlushRange(p, bytes);
 }
 
-/* the next world polygon ID, as poly_fmt takes it */
-GE_COLD unsigned ge_nds_poly_world_next(void) {
-    return sPolyId = sPolyId + 1 < POLY_ID_WORLD ? sPolyId + 1 : 0;
+/* n world polygon IDs, as poly_fmt takes them: returns the one before the first (the caller counts on from it) */
+GE_COLD unsigned ge_nds_poly_world_take(unsigned n) {
+    unsigned id = sPolyId;
+    sPolyId = (sPolyId + n) % POLY_ID_WORLD;
+    return id;
 }
 #endif
 

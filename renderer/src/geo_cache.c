@@ -700,9 +700,15 @@ static int replay(RspState *st, GeoBlock *b, const Gfx **pc, const Gfx **stack, 
         flush = 1;
     }
     /* world polygon IDs continue from the frame's counter */
-    for (int i = 0; i < b->patch_n; i++) {
-        uint32_t *w = &b->words[b->patch[i]];
-        *w = (*w & ~(63u << 24)) | ge_nds_poly_world_next() << 24;
+    {
+        unsigned id = ge_nds_poly_world_take(b->patch_n);
+        uint32_t *words = b->words;
+        const uint16_t *patch = b->patch;
+        for (int i = 0, n = b->patch_n; i < n; i++) {
+            uint32_t *w = &words[patch[i]];
+            id = id + 1 < GE_POLY_ID_WORLD ? id + 1 : 0;
+            *w = (*w & ~(63u << 24)) | id << 24;
+        }
     }
     if (flush || b->patch_n) ge_nds_dc_flush(b->words, b->words_n * 4);
     ge_nds_dma_send(b->words, b->words_n);
