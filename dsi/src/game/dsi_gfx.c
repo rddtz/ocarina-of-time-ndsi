@@ -291,6 +291,19 @@ void PortGfx_RunTask(OSTask *task) {
               PortDbgX("GEO recorded/aborted", geo_stats[2] << 16 | geo_stats[3]); PortDbgX("GEO relit per f", geo_stats[7] / 60); geo_stats[7] = 0;
               PortDbgX("GEO drops/texfail", geo_stats[8] << 16 | geo_stats[9]); PortDbgX("GEO recs/tiny", geo_stats[4] << 16 | geo_stats[5]); }
 #endif
+#ifdef RSP_GBI_AUDIT
+            { /* display-list commands the decoder ignores or only partly supports, since boot (rsp_decode.c) */
+              extern unsigned rsp_aud[], rsp_aud_op[256], rsp_aud_scissor[2], rsp_aud_last[8];
+              extern const char *const rsp_aud_name[];
+              static char sOpName[256][12];
+              int i;
+              for (i = 0; i < 28; i++) if (rsp_aud[i]) PortDbgX(rsp_aud_name[i], rsp_aud[i]);
+              if (rsp_aud[0]) { PortDbgX("AUD scissor w0", rsp_aud_scissor[0]); PortDbgX("AUD scissor w1", rsp_aud_scissor[1]); }
+              if (rsp_aud[7]) for (i = 0; i < 4; i++) PortDbgX("AUD lookat word", rsp_aud_last[i]);
+              if (rsp_aud[4] | rsp_aud[26]) for (i = 4; i < 8; i++) PortDbgX("AUD flat cc/gm/l", rsp_aud_last[i]);
+              for (i = 0; i < 256; i++)
+                  if (rsp_aud_op[i]) { snprintf(sOpName[i], sizeof sOpName[i], "AUD op %02x", i); PortDbgX(sOpName[i], rsp_aud_op[i]); } }
+#endif
             PortDbgX(" audio us/frame", gDsiAudioCycles / 2010);
             PortDbgX(" audio underruns", gDsiAudioUnderruns);
             PortDbgX(" audio drops", gDsiAudioDrops);

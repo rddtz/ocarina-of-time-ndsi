@@ -23,6 +23,16 @@ extern volatile unsigned char gDsiStage;
 
 enum { RSP_OK = 0, RSP_ERR_DEPTH, RSP_ERR_LOOP };
 
+/* -DRSP_GBI_AUDIT counters (rsp_decode.c rsp_aud, names in rsp_aud_name) */
+enum {
+    RSP_AUD_SCISSOR, RSP_AUD_PRIMDEPTH, RSP_AUD_BLENDCOLOR, RSP_AUD_ZSPRIM, RSP_AUD_FLAT,
+    RSP_AUD_MW_OTHER, RSP_AUD_MV_OTHER, RSP_AUD_LOOKAT_ODD, RSP_AUD_DL_DEPTH_MAX, RSP_AUD_DL_OVERFLOW,
+    RSP_AUD_DL_LOOP, RSP_AUD_MTX_PUSH_FULL, RSP_AUD_MTX_POP_EMPTY, RSP_AUD_CULLDL_BAD, RSP_AUD_CULLDL_CULLED,
+    RSP_AUD_BRZ_TAKEN, RSP_AUD_BRZ_NOT, RSP_AUD_BRZ_BAD, RSP_AUD_UCODE, RSP_AUD_S2DEX_RM,
+    RSP_AUD_BG, RSP_AUD_TEXRECTFLIP, RSP_AUD_TEX_LEVEL, RSP_AUD_UNKNOWN, RSP_AUD_TRI_OOB,
+    RSP_AUD_BAD_ADDR, RSP_AUD_NOSHADE, RSP_AUD_FRAMES, RSP_AUD_N
+};
+
 /* Maps a display-list address word to a pointer; NULL if unresolvable. */
 typedef void *(*RspResolve)(uint32_t w1, const uintptr_t seg[16]);
 

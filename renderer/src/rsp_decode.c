@@ -42,9 +42,54 @@ void *rsp_resolve_dsi(uint32_t w1, const uintptr_t seg[16]) {
     return w1 ? (void *)(uintptr_t)w1 : NULL;
 }
 
+#ifdef RSP_GBI_AUDIT
+/* debug (NDS_EXTRA=-DRSP_GBI_AUDIT, off by default): display-list commands and features the decoder ignores or only
+ * partly supports, counted since boot; dsi_gfx.c prints the nonzero ones. rsp_aud_op: commands that reached
+ * ignored() or unknown(), syncs and no-ops left out. */
+unsigned rsp_aud[RSP_AUD_N], rsp_aud_op[256], rsp_aud_scissor[2];
+unsigned rsp_aud_last[8]; /* last odd LookAt (4 words); last flat / no-shade state: combine hi, lo, geometry mode, other_l */
+const char *const rsp_aud_name[RSP_AUD_N] = {
+    "AUD scissor<full",  "AUD primdepth",    "AUD blendcolor a", "AUD zs_prim tri",   "AUD flat tri",
+    "AUD mw other idx",  "AUD mv other idx", "AUD lookat odd",   "AUD dl depth max",  "AUD dl overflow",
+    "AUD dl loop",       "AUD mtx push full", "AUD mtx pop empty", "AUD culldl bad",   "AUD culldl culled",
+    "AUD brz taken",     "AUD brz not",      "AUD brz bad",      "AUD load ucode",    "AUD s2dex rm",
+    "AUD bg rect",       "AUD texrectflip",  "AUD tex level>0",  "AUD unknown op",    "AUD tri oob",
+    "AUD bad addr",      "AUD noshade tri",  "AUD frames",
+};
+RSP_COLD static void aud_op(uint8_t op, uint32_t w0, uint32_t w1) {
+    if (op == G_RDPLOADSYNC || op == G_RDPPIPESYNC || op == G_RDPTILESYNC || op == G_RDPFULLSYNC || op == G_NOOP ||
+        op == G_SPNOOP)
+        return;
+    rsp_aud_op[op]++;
+    if (op == G_SETSCISSOR && ((w0 & 0xFFFFFF) != 0 || (w1 & 0xFFFFFF) != ((320u * 4) << 12 | 240u * 4))) {
+        rsp_aud[RSP_AUD_SCISSOR]++;
+        rsp_aud_scissor[0] = w0 & 0xFFFFFF, rsp_aud_scissor[1] = w1 & 0xFFFFFF;
+    }
+    if (op == G_SETPRIMDEPTH) rsp_aud[RSP_AUD_PRIMDEPTH]++;
+    if (op == G_SETBLENDCOLOR) rsp_aud[RSP_AUD_BLENDCOLOR] = (w1 & 0xFF) | 0x100; /* last threshold alpha */
+}
+RSP_COLD static void aud_tri(const RspState *st) {
+    if (st->other_l & G_ZS_PRIM) rsp_aud[RSP_AUD_ZSPRIM]++;
+    /* the combiner reads SHADE (color a, b, c, d or alpha a, b, c, d of either cycle) */
+    uint32_t h = (uint32_t)(st->combine >> 32), l = (uint32_t)st->combine;
+    int shade = ((h >> 20) & 15) == 4 || ((h >> 15) & 31) == 4 || ((h >> 12) & 7) == 4 || ((h >> 9) & 7) == 4 ||
+                ((h >> 5) & 15) == 4 || (h & 31) == 4 || ((l >> 28) & 15) == 4 || ((l >> 24) & 15) == 4 ||
+                ((l >> 21) & 7) == 4 || ((l >> 18) & 7) == 4 || ((l >> 15) & 7) == 4 || ((l >> 12) & 7) == 4 ||
+                ((l >> 9) & 7) == 4 || ((l >> 6) & 7) == 4 || ((l >> 3) & 7) == 4 || (l & 7) == 4;
+    int flat = shade && (st->geometry_mode & G_SHADE) && !(st->geometry_mode & G_SHADING_SMOOTH);
+    int noshade = shade && !(st->geometry_mode & G_SHADE);
+    if (flat) rsp_aud[RSP_AUD_FLAT]++;
+    if (noshade) rsp_aud[RSP_AUD_NOSHADE]++;
+    if (flat || noshade) rsp_aud_last[4] = h, rsp_aud_last[5] = l, rsp_aud_last[6] = st->geometry_mode, rsp_aud_last[7] = st->other_l;
+}
+#define AUD(k) (rsp_aud[RSP_AUD_##k]++)
+#else
+#define AUD(k) ((void)0)
+#endif
+
 static void *resolve(RspState *st, uint32_t w1) {
     void *p = st->resolve(w1, st->seg);
-    if (!p) st->cnt.bad_addr++;
+    if (!p) st->cnt.bad_addr++, AUD(BAD_ADDR);
 #ifdef GEO_CACHE
     if (st->geo_rec) geo_rec_addr(w1, p);
 #endif
@@ -53,6 +98,7 @@ static void *resolve(RspState *st, uint32_t w1) {
 
 static void unknown(RspState *st, uint8_t op) {
     st->cnt.unknown_ops++;
+    AUD(UNKNOWN);
     st->cnt.unknown_seen[op >> 3] |= (uint8_t)(1u << (op & 7));
 }
 
@@ -61,6 +107,7 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
     uint32_t end = (w0 >> 1) & 0x7F;
     if (n > end || end > RSP_VTX_MAX) {
         st->cnt.tris_oob++;
+        AUD(TRI_OOB);
         return;
     }
     const Vtx *src = resolve(st, w1);
@@ -591,6 +638,7 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     a >>= 1, b >>= 1, c >>= 1; /* F3DEX2 indices are stored doubled */
     if (a >= RSP_VTX_MAX || b >= RSP_VTX_MAX || c >= RSP_VTX_MAX) {
         st->cnt.tris_oob++;
+        AUD(TRI_OOB);
         return;
     }
     /* no command but vertex loads and triangles since a z-buffered single-pass triangle (translucent: of the same
@@ -636,6 +684,9 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     flush_model(st);
     flush_depth(st);
     flush_poly(st, alpha31, flush_fog(st));
+#ifdef RSP_GBI_AUDIT
+    aud_tri(st);
+#endif
 #ifdef RSP_PICK_X
     rsp_pick(st, va, vb, vc, a, alpha31);
 #endif
@@ -727,6 +778,9 @@ static void moveword(RspState *st, uint32_t w0, uint32_t w1) {
             break;
         }
         default:
+#ifdef RSP_GBI_AUDIT
+            rsp_aud[RSP_AUD_MW_OTHER] |= 1u << (index & 31); /* G_MW_* index bits */
+#endif
             break;
     }
 }
@@ -745,6 +799,8 @@ static void matrix(RspState *st, uint32_t w0, uint32_t w1) {
             if (st->model_top + 1 < RSP_MTX_DEPTH) {
                 memcpy(st->model[st->model_top + 1], st->model[st->model_top], sizeof(m));
                 st->model_top++;
+            } else {
+                AUD(MTX_PUSH_FULL);
             }
         }
         dst = st->model[st->model_top];
@@ -772,6 +828,7 @@ static void pop_matrix(RspState *st, uint32_t w1) {
     while (n--) {
         if (st->model_top == 0) {
             st->cnt.mtx_pop_empty++;
+            AUD(MTX_POP_EMPTY);
             return;
         }
         st->model_top--;
@@ -813,11 +870,22 @@ RSP_COLD static void movemem(RspState *st, uint32_t w0, uint32_t w1) {
                 st->lights_dirty = 1;
             } else if (slot >= -2) { /* G_MVO_LOOKATX / G_MVO_LOOKATY (G_TEXTURE_GEN) */
                 const Light_t *l = src;
+#ifdef RSP_GBI_AUDIT /* guLookAt: col = colc = (0, 0, 0) for X, (0, 0x80, 0) for Y (gfx_pc.c) */
+                {
+                    const uint8_t *b = src;
+                    uint8_t want = slot + 2 ? 0x80 : 0;
+                    if (!(b[0] == 0 && b[1] == want && b[2] == 0 && b[4] == 0 && b[5] == want && b[6] == 0))
+                        AUD(LOOKAT_ODD), rsp_aud_last[0] = w1, rsp_aud_last[1] = (uint32_t)slot, memcpy(&rsp_aud_last[2], b, 8);
+                }
+#endif
                 for (int k = 0; k < 3; k++) st->lookat[slot + 2][k] = l->dir[k];
             }
             break;
         }
         default:
+#ifdef RSP_GBI_AUDIT
+            rsp_aud[RSP_AUD_MV_OTHER] |= 1u << (index & 31); /* G_MV_* index bits */
+#endif
             break;
     }
 }
@@ -836,6 +904,7 @@ static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
     }
     switch (op) {
         case G_TEXTURE:
+            if ((w0 >> 11) & 7) AUD(TEX_LEVEL);
             st->tex_sc = (uint16_t)(w1 >> 16);
             st->tex_tc = (uint16_t)w1;
             st->tex_tile = (uint8_t)((w0 >> 8) & 7);
@@ -935,7 +1004,10 @@ extern void ge_cpu_clip(const GeVtx *v, int32_t c[4]) __attribute__((weak));
  * above, behind), with the matrices the triangles would use; z far is not tested */
 static int cull_dl(RspState *st, uint32_t w0, uint32_t w1) {
     uint32_t a = (w0 & 0xFFFF) >> 1, b = (w1 & 0xFFFF) >> 1;
-    if (!ge_cpu_clip || a > b || b >= RSP_VTX_MAX) return 0;
+    if (!ge_cpu_clip || a > b || b >= RSP_VTX_MAX) {
+        AUD(CULLDL_BAD);
+        return 0;
+    }
     flush_model(st);
     int all = 31;
     for (uint32_t i = a; i <= b && all; i++) {
@@ -954,11 +1026,18 @@ static int cull_dl(RspState *st, uint32_t w0, uint32_t w1) {
 RSP_COLD static const Gfx *branch_z(RspState *st, const Gfx *pc, uint32_t w0, uint32_t w1) {
     const Gfx *half = pc - 2; /* the G_RDPHALF_1 just before */
     uint32_t i = (w0 & 0xFFF) >> 1;
-    if (!ge_cpu_clip || i >= RSP_VTX_MAX || OPCODE(half->words.w0) != G_RDPHALF_1) return pc;
+    if (!ge_cpu_clip || i >= RSP_VTX_MAX || OPCODE(half->words.w0) != G_RDPHALF_1) {
+        AUD(BRZ_BAD);
+        return pc;
+    }
     flush_model(st);
     int32_t c[4];
     ge_cpu_clip(&st->vtx[i].v, c);
-    if ((int64_t)c[2] > (int64_t)(int32_t)w1 * (1 << (12 - MTX_GE_CLIP_SHIFT))) return pc;
+    if ((int64_t)c[2] > (int64_t)(int32_t)w1 * (1 << (12 - MTX_GE_CLIP_SHIFT))) {
+        AUD(BRZ_NOT);
+        return pc;
+    }
+    AUD(BRZ_TAKEN);
     const Gfx *target = resolve(st, half->words.w1);
     return target ? target : pc;
 }
@@ -973,6 +1052,7 @@ int rsp_run(RspState *st, const Gfx *dl) {
     st->portal_addr = 0, st->portal_rec = 0;
     st->tri_fast = 0;
     st->geo_dyn = -1, st->geo_static = 0;
+    AUD(FRAMES);
     PROF_BEGIN();
     int r = rsp_run_inner(st, dl);
     PROF_END(st, PROF_DL);
@@ -985,7 +1065,10 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
     const Gfx *pc = dl;
 
     for (uint32_t budget = RSP_MAX_COMMANDS;; budget--) {
-        if (budget == 0) return RSP_ERR_LOOP;
+        if (budget == 0) {
+            AUD(DL_LOOP);
+            return RSP_ERR_LOOP;
+        }
         uint32_t w0 = pc->words.w0, w1 = pc->words.w1;
         uint8_t op = OPCODE(w0);
         pc++;
@@ -1067,8 +1150,14 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
                 const Gfx *target = resolve(st, w1);
                 if (!target) break;
                 if (((w0 >> 16) & 0xFF) == G_DL_PUSH) {
-                    if (depth == RSP_DL_DEPTH) return RSP_ERR_DEPTH;
+                    if (depth == RSP_DL_DEPTH) {
+                        AUD(DL_OVERFLOW);
+                        return RSP_ERR_DEPTH;
+                    }
                     stack[depth++] = pc;
+#ifdef RSP_GBI_AUDIT
+                    if ((unsigned)depth > rsp_aud[RSP_AUD_DL_DEPTH_MAX]) rsp_aud[RSP_AUD_DL_DEPTH_MAX] = (unsigned)depth;
+#endif
                 }
                 pc = target;
 #ifdef GEO_CACHE
@@ -1106,6 +1195,7 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
             case G_TEXRECTFLIP: {
                 uint32_t h1 = pc[0].words.w1, h2 = pc[1].words.w1;
                 pc += 2; /* RDPHALF_1, RDPHALF_2 */
+                if (op == G_TEXRECTFLIP) AUD(TEXRECTFLIP);
                 rsp_draw_rect(st, w0, w1, (int)((w1 >> 24) & 7), op == G_TEXRECTFLIP, h1, h2);
                 break;
             }
@@ -1115,11 +1205,15 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
                 if (st->geo_rec) geo_rec_abort();
 #endif
                 /* behind the world (W <= 800), in front of the sky layers */
+                AUD(BG);
                 if (bg_rect_draw(st, resolve(st, w1), DEPTH_FAR_TOP - DEPTH_FAR_LAYERS * DEPTH_FAR_STEP)) st->bg_now = 1;
                 break;
             }
-            case 0x0B:         /* S2DEX G_OBJ_RENDERMODE */
+            case 0x0B: /* S2DEX G_OBJ_RENDERMODE */
+                AUD(S2DEX_RM);
+                break;
             case G_LOAD_UCODE: /* the S2DEX switch around backgrounds */
+                AUD(UCODE);
                 break;
             case G_NOOP:
 #ifdef GEO_CACHE
@@ -1142,6 +1236,7 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
 #else
                 if (!cull_dl(st, w0, w1)) break;
 #endif
+                AUD(CULLDL_CULLED);
                 /* fall through: off screen, end this display list */
             case G_ENDDL:
 #ifdef GEO_CACHE
@@ -1157,7 +1252,12 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
 #endif
                 break;
             default:
-                if (!rdp_cmd(st, op, w0, w1) && !ignored(op)) unknown(st, op);
+                if (!rdp_cmd(st, op, w0, w1)) {
+                    if (!ignored(op)) unknown(st, op);
+#ifdef RSP_GBI_AUDIT
+                    aud_op(op, w0, w1);
+#endif
+                }
                 break;
         }
     }
