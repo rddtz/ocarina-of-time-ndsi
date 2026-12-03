@@ -921,7 +921,6 @@ static int ignored(uint8_t op) {
     switch (op) {
         case G_NOOP:
         case G_SPNOOP:
-        case G_BRANCH_Z:
         case G_RDPHALF_1:
         case G_RDPHALF_2:
             return 1;
@@ -945,6 +944,23 @@ static int cull_dl(RspState *st, uint32_t w0, uint32_t w1) {
         all &= (c[0] < -c[3]) | (c[0] > c[3]) << 1 | (c[1] < -c[3]) << 2 | (c[1] > c[3]) << 3 | (c[3] <= 0) << 4;
     }
     return all != 0;
+}
+
+/* G_BRANCH_Z (gsSPBranchLessZraw: G_RDPHALF_1 with the target, then the vertex and zval): goes on at the target,
+ * without return, when the vertex's clip z is <= zval, compared as gfx_pc.c does. Room level of detail: in Death
+ * Mountain Trail the ground and other near pieces are only behind these branches (the fall-through ends the list,
+ * and the ground was never drawn). Clip coordinates here are the N64's times 2^(12 - MTX_GE_CLIP_SHIFT). Returns
+ * where the decoder goes on. */
+RSP_COLD static const Gfx *branch_z(RspState *st, const Gfx *pc, uint32_t w0, uint32_t w1) {
+    const Gfx *half = pc - 2; /* the G_RDPHALF_1 just before */
+    uint32_t i = (w0 & 0xFFF) >> 1;
+    if (!ge_cpu_clip || i >= RSP_VTX_MAX || OPCODE(half->words.w0) != G_RDPHALF_1) return pc;
+    flush_model(st);
+    int32_t c[4];
+    ge_cpu_clip(&st->vtx[i].v, c);
+    if ((int64_t)c[2] > (int64_t)(int32_t)w1 * (1 << (12 - MTX_GE_CLIP_SHIFT))) return pc;
+    const Gfx *target = resolve(st, half->words.w1);
+    return target ? target : pc;
 }
 
 int rsp_run(RspState *st, const Gfx *dl) {
@@ -1065,6 +1081,21 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
                         if (st->geo_dyn < 0 && ((w0 >> 16) & 0xFF) == G_DL_PUSH) st->geo_dyn = (int8_t)(depth - 1);
                     }
                 }
+#endif
+                break;
+            }
+            case G_BRANCH_Z: {
+#ifdef GEO_CACHE
+                if (st->geo_rec) geo_end(st, pc - 1, stack, depth); /* the camera decides: a barrier */
+                const Gfx *from = pc;
+#endif
+                pc = branch_z(st, pc, w0, w1);
+#ifdef GEO_CACHE
+                if (pc != from) { /* taken: the target's memory decides whether this list level is static */
+                    if (GEO_STATIC(from[-2].words.w1)) st->geo_static |= 1u << depth;
+                    else st->geo_static &= ~(1u << depth);
+                }
+                if (st->in_room) pc = geo_start(st, pc, stack, &depth);
 #endif
                 break;
             }
