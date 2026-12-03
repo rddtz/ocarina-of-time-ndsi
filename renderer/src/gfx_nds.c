@@ -21,7 +21,7 @@ static unsigned sTris;
  * a 64-byte IRQ stack. */
 extern volatile int ge_nds_vblank_pending;
 extern int ge_nds_vblank_worker;
-void ge_nds_vblank_work(void);
+int ge_nds_vblank_work(void); /* 1: done, 0: again at the next VBlank */
 int ge_nds_frame_sent(void);
 
 extern void dsi_diag_vblank(void) __attribute__((weak)); /* hardware test builds (DSI_DIAG, dsi_platform.c) */
@@ -34,8 +34,7 @@ static int vblank_entry(void *arg) {
         /* only once the GE has the whole frame (its swap is this VBlank); while the DMA still feeds it, the
          * old frame stays on screen another retrace */
         if (ge_nds_vblank_pending && ge_nds_frame_sent()) {
-            ge_nds_vblank_work();
-            ge_nds_vblank_pending = 0;
+            if (ge_nds_vblank_work()) ge_nds_vblank_pending = 0;
         }
     }
     return 0;

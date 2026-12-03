@@ -289,7 +289,17 @@ GE_COLD void ge_nds_init(void) {
     GFX_PAL_FORMAT = 0;
 }
 
-void ge_nds_tex_sync(void) {
+/* Texture data copied in one VBlank: the copy maps the texture banks to the CPU, and the 3D engine starts on the
+ * swapped frame at line 214 on hardware, 22 lines after the VBlank starts. In melonDS the copy took a line per 3.6K
+ * (the pause screen opening: 121K, done at line 226). A frame with more holds its swap (end_frame) while the
+ * copy goes on over the next VBlanks; the old frame stays on screen meanwhile, its textures untouched. */
+#define VBL_UPLOAD_BYTES (48u * 1024u)
+static int sQueueHead;          /* first upload not copied yet */
+static uint32_t sQueuedBytes;   /* bytes of sQueue[sQueueHead..] */
+static int sSwapHeld;           /* the frame's swap waits for its uploads (vblank_work) */
+
+/* copy the queued palettes and textures, at most about max bytes of textures (at least one); 1: all copied */
+static int tex_sync_part(uint32_t max) {
     if (sPalQueued) {
         vramSetBankE(VRAM_E_LCD);
         for (int i = 0; i < sPalQueued; i++) {
@@ -299,14 +309,27 @@ void ge_nds_tex_sync(void) {
         vramSetBankE(VRAM_E_TEX_PALETTE);
         sPalQueued = 0;
     }
-    if (!sQueued) return;
+    if (sQueueHead == sQueued) {
+        sQueued = sQueueHead = 0, sQueuedBytes = 0;
+        return 1;
+    }
+    uint32_t done = 0;
     map_lcd_banks();
-    for (int i = 0; i < sQueued; i++) {
+    while (sQueueHead < sQueued && (!done || done + sQueue[sQueueHead].bytes <= max)) {
+        int i = sQueueHead++;
         DC_FlushRange(sQueue[i].data, sQueue[i].bytes);
         dmaCopyWords(3, sQueue[i].data, (u8 *)VRAM_A + sQueue[i].off, sQueue[i].bytes);
+        done += sQueue[i].bytes;
     }
     map_texture_banks();
-    sQueued = 0;
+    sQueuedBytes -= done;
+    if (sQueueHead < sQueued) return 0;
+    sQueued = sQueueHead = 0, sQueuedBytes = 0;
+    return 1;
+}
+
+void ge_nds_tex_sync(void) {
+    tex_sync_part(UINT32_MAX);
 }
 
 int ge_nds_queue_dropped(void) {
@@ -315,7 +338,7 @@ int ge_nds_queue_dropped(void) {
 
 extern volatile int ge_nds_vblank_pending;
 extern int ge_nds_vblank_worker;
-void ge_nds_vblank_work(void);
+int ge_nds_vblank_work(void);
 GE_COLD static void begin_frame(void *ctx) {
     (void)ctx;
     while (ge_nds_vblank_pending) swiWaitForVBlank(); /* the last frame's uploads come first */
@@ -366,7 +389,8 @@ GE_COLD static void end_frame(void *ctx) {
         }
     }
     /* translucent polygons in submission order, as the N64 paints them; depth = clip W (set_depth) */
-    ge_gx1(GX_SWAP_BUFFERS, GL_TRANS_MANUALSORT | GL_WBUFFERING);
+    sSwapHeld = sQueuedBytes > VBL_UPLOAD_BYTES;
+    if (!sSwapHeld) ge_gx1(GX_SWAP_BUFFERS, GL_TRANS_MANUALSORT | GL_WBUFFERING);
     gx_kick();
     fog_latch();
     if (ge_nds_vblank_worker) {
@@ -374,9 +398,17 @@ GE_COLD static void end_frame(void *ctx) {
         ge_nds_vblank_pending = 1;
         return;
     }
-    while (!gx_idle()) {}
-    swiWaitForVBlank();
-    ge_nds_vblank_work();
+    do {
+        while (!gx_idle()) {}
+        swiWaitForVBlank();
+    } while (!ge_nds_vblank_work());
+}
+
+/* the 3D engine starts rendering the swapped list in VBlank (line 214 on hardware): texture VRAM must be mapped
+ * back by then */
+static void sync_line_note(void) {
+    unsigned line = REG_VCOUNT;
+    if (line > sSyncLinePeak) sSyncLinePeak = line;
 }
 
 /* the frame flushed by end_frame reached the GE (its swap happens at this VBlank) */
@@ -388,7 +420,18 @@ GE_COLD int ge_nds_frame_sent(void) {
  * fog, texture and palette uploads, a display capture. On the VBlank worker thread when there is one. */
 volatile int ge_nds_vblank_pending;
 int ge_nds_vblank_worker;
-void ge_nds_vblank_work(void) {
+int ge_nds_vblank_work(void) {
+    if (sSwapHeld) {
+        /* the old frame is still shown (its fog stays): this VBlank's share of the uploads, then the swap, which
+         * happens at the next VBlank (the GE has nothing else left to process) */
+        if (tex_sync_part(VBL_UPLOAD_BYTES)) {
+            sSwapHeld = 0;
+            ge_gx1(GX_SWAP_BUFFERS, GL_TRANS_MANUALSORT | GL_WBUFFERING);
+            gx_kick();
+        }
+        sync_line_note();
+        return 0;
+    }
     fog_apply();
     ge_nds_tex_sync();
     if (sCapture == 1) {
@@ -398,12 +441,8 @@ void ge_nds_vblank_work(void) {
                          DCAP_OFFSET(0) | DCAP_BANK(3);
         sCapture = 2;
     }
-    {
-        /* the 3D engine starts rendering the swapped list in VBlank (line 215 on hardware): texture VRAM must
-         * be mapped back by then */
-        unsigned line = REG_VCOUNT;
-        if (line > sSyncLinePeak) sSyncLinePeak = line;
-    }
+    sync_line_note();
+    return 1;
 }
 
 GE_COLD static void set_viewport(void *ctx, int x, int y, int w, int h) {
@@ -717,6 +756,7 @@ static void tex_upload(void *ctx, uint32_t vram_off, const void *data, uint32_t 
     sQueue[sQueued].data = data;
     sQueue[sQueued].bytes = bytes;
     sQueued++;
+    sQueuedBytes += bytes;
 }
 
 static void pal_upload(void *ctx, uint32_t pal_off, const void *data, uint32_t bytes) {
