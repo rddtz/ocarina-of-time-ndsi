@@ -13,8 +13,9 @@ typedef union {
     u32 u;
 } FpBits;
 
-#define FP_NTEST 1
-static const char* const sName[FP_NTEST][2] = { { "FPTEST ftofix bad", "FPTEST ftofix n" } };
+#define FP_NTEST 2
+static const char* const sName[FP_NTEST][2] = { { "FPTEST ftofix bad", "FPTEST ftofix n" },
+                                                { "FPTEST ltkey bad", "FPTEST ltkey n" } };
 static u32 sRes[FP_NTEST][2];
 
 /* a few low mantissa bits that vary between samples */
@@ -54,6 +55,33 @@ static void test_ftofix32(void) {
     sRes[0][0] = bad, sRes[0][1] = n;
 }
 
+/* x < (f32)s through the soft-float compare (volatile: done at run time) */
+static int ref_lt(u32 b, s32 s) {
+    volatile FpBits v;
+    volatile s32 vs = s;
+    v.u = b;
+    return v.f < (f32)vs;
+}
+
+static void test_ltkey(void) {
+    u32 bad = 0, n = 0, se, i, j;
+    for (se = 0; se < 512; se++) {
+        for (i = 0; i < (1u << 12); i++) {
+            u32 b = (se << 23) | (i << 11) | (fp_mix(i ^ se) & 0x7FF);
+            s32 k = Port_FLtKeyS16(b);
+            s32 c[6];
+            c[0] = -32768, c[1] = 32767, c[2] = 0;
+            c[3] = k - 1, c[4] = k, c[5] = k + 1;
+            for (j = 0; j < 6; j++) {
+                s32 s = c[j] < -32768 ? -32768 : c[j] > 32767 ? 32767 : c[j];
+                bad += ref_lt(b, s) != (k < s);
+                n++;
+            }
+        }
+    }
+    sRes[1][0] = bad, sRes[1][1] = n;
+}
+
 /* run once (first call), then log the results: on every stats page, so the ring log keeps them */
 void dsi_fp_selftest(void) {
     static int sDone;
@@ -61,6 +89,7 @@ void dsi_fp_selftest(void) {
     if (!sDone) {
         sDone = 1;
         test_ftofix32();
+        test_ltkey();
     }
     for (k = 0; k < FP_NTEST; k++) {
         PortDbgX(sName[k][0], sRes[k][0]);
