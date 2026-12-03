@@ -102,6 +102,9 @@ static void unknown(RspState *st, uint8_t op) {
     st->cnt.unknown_seen[op >> 3] |= (uint8_t)(1u << (op & 7));
 }
 
+/* lit colors of recent normals (key normal + 1, 0 = empty), valid until the next light_prepare */
+static uint32_t sLitKey[32], sLitRgb[32];
+
 static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
     uint32_t n = (w0 >> 12) & 0xFF;
     uint32_t end = (w0 >> 1) & 0x7F;
@@ -118,6 +121,7 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
     if (lighting && st->lights_dirty) {
         light_prepare(&st->lights, st->model[st->model_top], st->light_coeff);
         st->lights_dirty = 0;
+        memset(sLitKey, 0, sizeof sLitKey);
     }
     st->cnt.vtx_loaded += n;
     RspVtx *d = &st->vtx[end - n];
@@ -139,10 +143,16 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
             if (lighting) {
                 uint32_t nw = cn & 0xFFFFFFu;
                 if (nw != last_n) {
-                    light_vertex(&st->lights, st->light_coeff, (int8_t)cn, (int8_t)(cn >> 8), (int8_t)(cn >> 16),
-                                 last_rgb);
+                    uint32_t h = (nw * 0x9E3779B1u) >> 27;
+                    if (sLitKey[h] == nw + 1) {
+                        last_c = sLitRgb[h];
+                    } else {
+                        light_vertex(&st->lights, st->light_coeff, (int8_t)cn, (int8_t)(cn >> 8), (int8_t)(cn >> 16),
+                                     last_rgb);
+                        last_c = (uint32_t)last_rgb[0] | (uint32_t)last_rgb[1] << 8 | (uint32_t)last_rgb[2] << 16;
+                        sLitKey[h] = nw + 1, sLitRgb[h] = last_c;
+                    }
                     last_n = nw;
-                    last_c = (uint32_t)last_rgb[0] | (uint32_t)last_rgb[1] << 8 | (uint32_t)last_rgb[2] << 16;
                 }
                 cn = last_c | (cn & 0xFF000000u);
             }
