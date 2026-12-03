@@ -13,9 +13,10 @@ typedef union {
     u32 u;
 } FpBits;
 
-#define FP_NTEST 2
+#define FP_NTEST 3
 static const char* const sName[FP_NTEST][2] = { { "FPTEST ftofix bad", "FPTEST ftofix n" },
-                                                { "FPTEST ltkey bad", "FPTEST ltkey n" } };
+                                                { "FPTEST ltkey bad", "FPTEST ltkey n" },
+                                                { "FPTEST sqbound bad", "FPTEST sqbound n" } };
 static u32 sRes[FP_NTEST][2];
 
 /* a few low mantissa bits that vary between samples */
@@ -82,6 +83,54 @@ static void test_ltkey(void) {
     sRes[1][0] = bad, sRes[1][1] = n;
 }
 
+/* the square-test bounds (Port_SqLast) against the float tests through libgcc, at and around each bound and at
+ * random m, for centers and radii from game-like ranges and from any bits */
+static int ref_sub_le(s32 m, u32 rb, u32 ab) {
+    volatile FpBits r, a;
+    volatile s32 vm = m;
+    r.u = rb, a.u = ab;
+    return ((f32)vm - r.f) <= a.f;
+}
+
+static int ref_add_ge(s32 m, u32 rb, u32 ab) {
+    volatile FpBits r, a;
+    volatile s32 vm = m;
+    r.u = rb, a.u = ab;
+    return ((f32)vm + r.f) >= a.f;
+}
+
+static void test_sqbound(void) {
+    u32 bad = 0, n = 0, i, j, seed = 0x2545F491;
+    for (i = 0; i < 200000; i++) {
+        FpBits a, r;
+        s32 t1, t2;
+        seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
+        if (i & 1) {
+            a.u = seed; /* any bits */
+        } else {
+            a.f = (f32)((s32)(seed % 80001) - 40000) + (f32)(seed >> 20) / 4096.0f;
+        }
+        seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
+        if ((i & 7) == 7) {
+            r.u = seed;
+        } else {
+            r.f = (f32)(seed % 20000) / 64.0f;
+        }
+        t1 = Port_SqLast(true, a.f, r.f);
+        t2 = Port_SqLast(false, a.f, r.f) + 1;
+        for (j = 0; j < 7; j++) {
+            s32 m = j < 3 ? t1 - 1 + (s32)j : j < 6 ? t2 - 4 + (s32)j : (s32)(seed & 0xFFFF) - 32768;
+            if (m < -32768 || m > 32767) {
+                continue;
+            }
+            bad += ref_sub_le(m, r.u, a.u) != (m <= t1);
+            bad += ref_add_ge(m, r.u, a.u) != (m >= t2);
+            n += 2;
+        }
+    }
+    sRes[2][0] = bad, sRes[2][1] = n;
+}
+
 /* run once (first call), then log the results: on every stats page, so the ring log keeps them */
 void dsi_fp_selftest(void) {
     static int sDone;
@@ -90,6 +139,7 @@ void dsi_fp_selftest(void) {
         sDone = 1;
         test_ftofix32();
         test_ltkey();
+        test_sqbound();
     }
     for (k = 0; k < FP_NTEST; k++) {
         PortDbgX(sName[k][0], sRes[k][0]);
