@@ -158,6 +158,12 @@ void PortGfx_RunTask(OSTask *task) {
         static unsigned sCnt[4];
         unsigned sumVbl = vbl - sLastVbl, sumRender = sRenderTicks / 47 / 60, sumGame = sGameTicks / 47 / 60;
         PortDbgX("gfx frame", sFrames);
+#ifdef DSI_FP_SELFTEST
+        { /* float shortcut bit-exactness self-test (dsi_fptest.c) */
+            extern void dsi_fp_selftest(void);
+            dsi_fp_selftest();
+        }
+#endif
         PortDbgX(" vblanks/60 frames", sumVbl); /* 180 = full N64 speed (20 updates/s) */
         {
             static unsigned sDrawnLast;

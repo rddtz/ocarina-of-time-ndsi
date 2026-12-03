@@ -1,0 +1,70 @@
+/* Bit-exactness self-test of the game's float shortcuts (game/port/include/port_softfloat.h) against the libgcc
+ * soft-float calls they replace, on the DSi itself. Build with GAME_EXTRA=-DDSI_FP_SELFTEST: dsi_gfx.c runs it
+ * at the first stats page and logs "FPTEST <name> bad" (mismatches, 0 = pass) and "FPTEST <name> n" (inputs
+ * checked) on every page. */
+#ifdef DSI_FP_SELFTEST
+#include "ultra64.h"
+#include "port_softfloat.h"
+
+extern void PortDbgX(const char *label, unsigned val);
+
+typedef union {
+    f32 f;
+    u32 u;
+} FpBits;
+
+#define FP_NTEST 1
+static const char* const sName[FP_NTEST][2] = { { "FPTEST ftofix bad", "FPTEST ftofix n" } };
+static u32 sRes[FP_NTEST][2];
+
+/* a few low mantissa bits that vary between samples */
+static u32 fp_mix(u32 i) {
+    i ^= i >> 7;
+    i *= 0x9E3779B1u;
+    return i >> 23;
+}
+
+/* libgcc reference: the calls are made at run time (volatile operands) */
+static s32 ref_ftofix32(u32 b) {
+    volatile FpBits v;
+    volatile f32 k = 65536.0f;
+    v.u = b;
+    return (s32)(v.f * k);
+}
+
+static void test_ftofix32(void) {
+    u32 bad = 0, n = 0, se, i;
+    /* every sign and exponent, 2^14 mantissas each (top bits stepped, low bits mixed), plus the edges */
+    for (se = 0; se < 512; se++) {
+        for (i = 0; i < (1u << 14); i++) {
+            u32 m = (i << 9) | (fp_mix(i + se) & 0x1FF);
+            u32 b = (se << 23) | m;
+            bad += Port_FToFix32(b) != ref_ftofix32(b);
+            n++;
+        }
+        {
+            static const u32 edge[] = { 0, 1, 0x7FFFFF, 0x400000, 0x7FFFFE };
+            for (i = 0; i < 5; i++) {
+                u32 b = (se << 23) | edge[i];
+                bad += Port_FToFix32(b) != ref_ftofix32(b);
+                n++;
+            }
+        }
+    }
+    sRes[0][0] = bad, sRes[0][1] = n;
+}
+
+/* run once (first call), then log the results: on every stats page, so the ring log keeps them */
+void dsi_fp_selftest(void) {
+    static int sDone;
+    int k;
+    if (!sDone) {
+        sDone = 1;
+        test_ftofix32();
+    }
+    for (k = 0; k < FP_NTEST; k++) {
+        PortDbgX(sName[k][0], sRes[k][0]);
+        PortDbgX(sName[k][1], sRes[k][1]);
+    }
+}
+#endif
