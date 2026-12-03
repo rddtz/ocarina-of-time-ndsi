@@ -58,6 +58,7 @@ typedef struct GeoBlock {
     const Gfx *end_pc;
     uint8_t frames_n, fog, tex_n, resume; /* resume: ends at triangles drawn live (geo_resume after them) */
     uint16_t patch_n;
+    uint8_t id_base; /* the world polygon ID counter the patched words were numbered from (0xFF: not yet) */
     uint16_t *patch; /* word offsets, after the words in the arena */
     uint16_t lit_n, progs_n;
     GeoLit *lit;          /* after the patch list */
@@ -530,6 +531,7 @@ static void rec_begin(RspState *st, GeoPc *e, const Gfx *pc, int depth, const ui
     b->mask = e->mask_known ? e->mask : 0;
     b->words_n = b->tris = b->uses = 0;
     b->patch_n = 0;
+    b->id_base = 0xFF;
     b->tex_n = 0;
     b->fog = 0;
     memcpy(b->key, key, KEY_BYTES);
@@ -699,9 +701,12 @@ static int replay(RspState *st, GeoBlock *b, const Gfx **pc, const Gfx **stack, 
         memcpy(&b->lights, &st->lights, sizeof b->lights);
         flush = 1;
     }
-    /* world polygon IDs continue from the frame's counter */
-    {
-        unsigned id = ge_nds_poly_world_take(b->patch_n);
+    /* world polygon IDs continue from the frame's counter; the words keep the last replay's: the same start
+     * (a frame drawn in the same order) leaves them as they are */
+    unsigned id = ge_nds_poly_world_take(b->patch_n);
+    if (b->patch_n && id != b->id_base) {
+        b->id_base = (uint8_t)id;
+        flush = 1;
         uint32_t *words = b->words;
         const uint16_t *patch = b->patch;
         for (int i = 0, n = b->patch_n; i < n; i++) {
@@ -710,7 +715,7 @@ static int replay(RspState *st, GeoBlock *b, const Gfx **pc, const Gfx **stack, 
             *w = (*w & ~(63u << 24)) | id << 24;
         }
     }
-    if (flush || b->patch_n) ge_nds_dc_flush(b->words, b->words_n * 4);
+    if (flush) ge_nds_dc_flush(b->words, b->words_n * 4);
     ge_nds_dma_send(b->words, b->words_n);
     /* the state the block left */
     {
