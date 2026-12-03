@@ -113,6 +113,12 @@ void ge_portal_draw(const int32_t clip[3][4], const int32_t uv[3][2], int w, int
         float a = (dx1 * dv2 - dx2 * dv1) / det, b = (du1 * dx2 - du2 * dx1) / det;
         sM[k][0] = (int32_t)(a * 16.0f), sM[k][1] = (int32_t)(b * 16.0f), sM[k][2] = (int32_t)(x0 - a * u0 - b * v0);
     }
+    /* the image's corners: one behind the eye (the Equipment page behind the camera, the Map page in front)
+     * has no projection, emit would clamp it to giant triangles covering the screen in Link's colors */
+    int64_t corner[4][3];
+    map(0, 0, corner[0]), map(w << 16, 0, corner[1]), map(0, h << 16, corner[2]), map(w << 16, h << 16, corner[3]);
+    for (int i = 0; i < 4; i++)
+        if (corner[i][2] <= 0) return;
     ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
     ge_gx1(GX_MTX_PUSH, 0);
     ge_gx1(GX_MTX_IDENTITY, 0);
@@ -120,8 +126,7 @@ void ge_portal_draw(const int32_t clip[3][4], const int32_t uv[3][2], int w, int
     ge_gx1(GX_MTX_PUSH, 0);
     /* the target's clear: black (Player_DrawPauseImpl's fill) */
     {
-        int64_t p[4][3];
-        map(0, 0, p[0]), map(w << 16, 0, p[1]), map(0, h << 16, p[2]), map(w << 16, h << 16, p[3]);
+        int64_t (*p)[3] = corner;
         ge_gx1(GX_TEXIMAGE_PARAM, 0);
         ge_gx1(GX_POLYGON_ATTR, attr(GE_CULL_NONE, alpha31, 0));
         ge_gx1(GX_BEGIN_VTXS, GL_TRIANGLES);
