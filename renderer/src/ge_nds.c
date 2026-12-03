@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include "ge_nds.h"
 #include "ge_layer.h"
+#include "rdiv.h"
 
 #define QUEUE_MAX 256
 
@@ -589,8 +590,9 @@ GE_COLD int ge_nds_pick(const GeVtx *a, const GeVtx *b, const GeVtx *c, int px, 
 }
 #endif
 
-/* clip coordinates c[3][4] -> the ones sent; 0: nothing to draw */
-static int depth_rewrite(int32_t c[3][4]) {
+/* clip coordinates c[3][4] -> the ones sent; 0: nothing to draw. A vertex's three decal quotients share their
+ * denominator: one reciprocal (rdiv.h, the same results as mul_div) */
+GE_COLD static int depth_rewrite(int32_t c[3][4]) {
     int32_t lo = c[0][3], hi = c[0][3];
     for (int i = 1; i < 3; i++) {
         if (c[i][3] < lo) lo = c[i][3];
@@ -604,7 +606,10 @@ static int depth_rewrite(int32_t c[3][4]) {
         if (mode == GE_DEPTH_DECAL) {
             if (w <= 0) continue;
             int32_t w2 = w > 4 * DECAL_LIFT ? w - DECAL_LIFT - (w >> 10) : w - (w >> 2);
-            v[0] = mul_div(v[0], w2, w), v[1] = mul_div(v[1], w2, w), v[2] = mul_div(v[2], w2, w);
+            RDiv k;
+            rdiv_init(&k, w);
+            v[0] = rdiv_q(&k, (int64_t)v[0] * w2), v[1] = rdiv_q(&k, (int64_t)v[1] * w2);
+            v[2] = rdiv_q(&k, (int64_t)v[2] * w2);
             v[3] = w2;
         } else {
             int32_t den = mode == GE_DEPTH_FLAT ? w : hi;
@@ -617,6 +622,7 @@ static int depth_rewrite(int32_t c[3][4]) {
 }
 
 static void triangle_other(const GeVtx *a, const GeVtx *b, const GeVtx *c);
+static void decal_triangle(const GeVtx *a, const GeVtx *b, const GeVtx *c);
 
 /* the game-depth triangle inline, the rest in triangle_other: this one saves no registers for them */
 static void triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c) {
@@ -646,6 +652,11 @@ __attribute__((noinline)) static void triangle_other(const GeVtx *a, const GeVtx
         ge_layer_triangle(v, sDepth);
         return;
     }
+    decal_triangle(a, b, c);
+}
+
+/* a decal: pulled toward the camera (depth_rewrite), sent through clip coordinates */
+GE_COLD static void decal_triangle(const GeVtx *a, const GeVtx *b, const GeVtx *c) {
     const GeVtx *v[3] = {a, b, c};
     int32_t clip[3][4];
     for (int i = 0; i < 3; i++) pos_test(v[i], clip[i]);
