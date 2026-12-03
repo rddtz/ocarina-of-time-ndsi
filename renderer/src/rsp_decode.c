@@ -869,16 +869,21 @@ RSP_COLD static void movemem(RspState *st, uint32_t w0, uint32_t w1) {
                 }
                 st->lights_dirty = 1;
             } else if (slot >= -2) { /* G_MVO_LOOKATX / G_MVO_LOOKATY (G_TEXTURE_GEN) */
+                /* only a LookAt as guLookAt builds it: col = colc = (0, 0, 0) for X, (0, 0x80, 0) for Y. Anything else
+                 * keeps the one before, as gfx_pc.c does: the N64 boot logo's gsSPLookAt(0x01002E50) reads past the
+                 * end of nintendo_rogo_static (a bug of the original), so its Y was zero here and the logo's
+                 * environment map lost the LookAt func_8002EABC sent just before. (gfx_pc.c also wants bytes 12-15
+                 * zero: guLookAt leaves them unset, game-built LookAts can have garbage there.) */
                 const Light_t *l = src;
-#ifdef RSP_GBI_AUDIT /* guLookAt: col = colc = (0, 0, 0) for X, (0, 0x80, 0) for Y (gfx_pc.c) */
-                {
-                    const uint8_t *b = src;
-                    uint8_t want = slot + 2 ? 0x80 : 0;
-                    if (!(b[0] == 0 && b[1] == want && b[2] == 0 && b[4] == 0 && b[5] == want && b[6] == 0))
-                        AUD(LOOKAT_ODD), rsp_aud_last[0] = w1, rsp_aud_last[1] = (uint32_t)slot, memcpy(&rsp_aud_last[2], b, 8);
-                }
+                const uint8_t *b = src;
+                uint8_t want = slot + 2 ? 0x80 : 0;
+                if (b[0] == 0 && b[1] == want && b[2] == 0 && b[4] == 0 && b[5] == want && b[6] == 0) {
+                    for (int k = 0; k < 3; k++) st->lookat[slot + 2][k] = l->dir[k];
+                } else {
+#ifdef RSP_GBI_AUDIT
+                    AUD(LOOKAT_ODD), rsp_aud_last[0] = w1, rsp_aud_last[1] = (uint32_t)slot, memcpy(&rsp_aud_last[2], b, 8);
 #endif
-                for (int k = 0; k < 3; k++) st->lookat[slot + 2][k] = l->dir[k];
+                }
             }
             break;
         }
