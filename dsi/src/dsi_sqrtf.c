@@ -8,7 +8,7 @@ typedef union {
     u32 u;
 } FBits;
 
-__attribute__((target("arm"))) float sqrtf(float x) {
+__attribute__((target("arm"))) static float sqrtf_unit(float x) {
     FBits v = {.f = x};
     u32 b = v.u;
     if (b & 0x80000000u) {
@@ -35,5 +35,31 @@ __attribute__((target("arm"))) float sqrtf(float x) {
     if (mant >> 24) mant >>= 1, p++;
     s32 exp = (s32)p + (k - 38) / 2 + 127;
     v.u = (u32)exp << 23 | (mant & 0x7FFFFFu);
+    return v.f;
+}
+
+/* Memo of the last roots by input bits: the collision code takes the root of the same polygon normals many times a
+ * frame (Math3D_DistPlaneToPos, BgCheck_SphVsStaticWall), and the unit plus its IRQ guard costs far more than a
+ * lookup. The result is a function of the input bits alone, so a hit gives the same bits as the unit. An entry is
+ * {input, root} read and written by one LDRD/STRD: an interrupt between two halves cannot pair a root with the
+ * wrong input. The zeroed table is valid: sqrtf(+0) = +0. */
+#define SQRTF_MEMO_BITS 10
+static u64 sSqrtfMemo[1 << SQRTF_MEMO_BITS] __attribute__((aligned(8)));
+
+__attribute__((target("arm"))) float sqrtf(float x) {
+    FBits v = {.f = x};
+    u32 b = v.u;
+    u64* e = &sSqrtfMemo[(b ^ (b >> SQRTF_MEMO_BITS) ^ (b >> (2 * SQRTF_MEMO_BITS))) & ((1 << SQRTF_MEMO_BITS) - 1)];
+    register u32 k __asm__("r2");
+    register u32 r __asm__("r3");
+    __asm__ volatile("ldrd r2, r3, [%2]" : "=r"(k), "=r"(r) : "r"(e) : "memory");
+    if (k == b) {
+        v.u = r;
+        return v.f;
+    }
+    v.f = sqrtf_unit(x);
+    k = b;
+    r = v.u;
+    __asm__ volatile("strd r2, r3, [%0]" : : "r"(e), "r"(k), "r"(r) : "memory");
     return v.f;
 }
