@@ -14,7 +14,7 @@ until mkdir "$LOCK" 2>/dev/null; do
 done
 trap 'pkill -9 -f "MacOS/melonDS" 2>/dev/null; rmdir "$LOCK"' EXIT
 pkill -9 -f "MacOS/melonDS" 2>/dev/null; sleep 1
-/Applications/melonDS.app/Contents/MacOS/melonDS "$ROOT/dsi/oot.nds" > "$ROOT/dsi/build/melon.log" 2>&1 &
+open -g -n -a /Applications/melonDS.app --stdout "$ROOT/dsi/build/melon.log" --stderr "$ROOT/dsi/build/melon.log" --args "$ROOT/dsi/oot.nds"
 i=0; prev=0
 for d in "$@"; do
   i=$((i + 1)); sleep $((d - prev)); prev=$d
