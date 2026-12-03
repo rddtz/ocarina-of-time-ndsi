@@ -5,6 +5,12 @@
 #ifdef DSI_FP_SELFTEST
 #include "ultra64.h"
 #include "port_softfloat.h"
+#include "libc/math.h"
+
+f32 Math_SinS(s16 angle);
+f32 Math_CosS(s16 angle);
+s16 sins(u16 angle);
+s16 coss(u16 angle);
 
 extern void PortDbgX(const char *label, unsigned val);
 
@@ -13,10 +19,11 @@ typedef union {
     u32 u;
 } FpBits;
 
-#define FP_NTEST 3
+#define FP_NTEST 4
 static const char* const sName[FP_NTEST][2] = { { "FPTEST ftofix bad", "FPTEST ftofix n" },
                                                 { "FPTEST ltkey bad", "FPTEST ltkey n" },
-                                                { "FPTEST sqbound bad", "FPTEST sqbound n" } };
+                                                { "FPTEST sqbound bad", "FPTEST sqbound n" },
+                                                { "FPTEST sincos bad", "FPTEST sincos n" } };
 static u32 sRes[FP_NTEST][2];
 
 /* a few low mantissa bits that vary between samples */
@@ -131,6 +138,23 @@ static void test_sqbound(void) {
     sRes[2][0] = bad, sRes[2][1] = n;
 }
 
+/* Math_SinS/Math_CosS (float table) against the stock sins/coss * SHT_MINV, all 65536 angles */
+static void test_sincos(void) {
+    u32 bad = 0, n = 0, i;
+    for (i = 0; i < 0x10000; i++) {
+        volatile f32 k = SHT_MINV;
+        FpBits a, b;
+        a.f = Math_SinS((s16)i);
+        b.f = sins((u16)i) * k;
+        bad += a.u != b.u;
+        a.f = Math_CosS((s16)i);
+        b.f = coss((u16)i) * k;
+        bad += a.u != b.u;
+        n += 2;
+    }
+    sRes[3][0] = bad, sRes[3][1] = n;
+}
+
 /* run once (first call), then log the results: on every stats page, so the ring log keeps them */
 void dsi_fp_selftest(void) {
     static int sDone;
@@ -140,6 +164,7 @@ void dsi_fp_selftest(void) {
         test_ftofix32();
         test_ltkey();
         test_sqbound();
+        test_sincos();
     }
     for (k = 0; k < FP_NTEST; k++) {
         PortDbgX(sName[k][0], sRes[k][0]);
