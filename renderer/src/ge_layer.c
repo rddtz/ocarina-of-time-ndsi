@@ -3,6 +3,7 @@
 #include <nds.h>
 #include "ge_nds.h"
 #include "ge_layer.h"
+#include "rdiv.h"
 
 static int32_t sat(int64_t v) {
     return v > INT32_MAX ? INT32_MAX : v < INT32_MIN ? INT32_MIN : (int32_t)v;
@@ -48,14 +49,27 @@ static void mid_v(const LVtx *a, const LVtx *b, LVtx *o) {
     lerp_v(a, b, 1, -1, o);
 }
 
+/* the nine quotients as div64 gives them: midpoints (den +-2) shift, the rest share one reciprocal (rdiv.h) */
 static void lerp_raw(const LVtx *a, const LVtx *b, int32_t da, int32_t db, LVtx *o) {
-    int64_t den = (int64_t)da - db; /* da >= 0 > db, or the reverse */
-    for (int i = 0; i < 4; i++) o->c[i] = a->c[i] + (int32_t)div64((int64_t)(b->c[i] - a->c[i]) * da, den);
-    o->s = a->s + (int32_t)div64((int64_t)(b->s - a->s) * da, den);
-    o->t = a->t + (int32_t)div64((int64_t)(b->t - a->t) * da, den);
-    o->r = a->r + (int32_t)div64((int64_t)(b->r - a->r) * da, den);
-    o->g = a->g + (int32_t)div64((int64_t)(b->g - a->g) * da, den);
-    o->b = a->b + (int32_t)div64((int64_t)(b->b - a->b) * da, den);
+    int32_t den = (int32_t)((int64_t)da - db); /* da >= 0 > db, or the reverse; div64 took it as 32 bits */
+    if (den == 2 || den == -2) {
+        int64_t m = den == 2 ? da : -(int64_t)da; /* n / den == n * da / 2 with da = +-1 */
+        for (int i = 0; i < 4; i++) o->c[i] = a->c[i] + (int32_t)((int64_t)(b->c[i] - a->c[i]) * m / 2);
+        o->s = a->s + (int32_t)((int64_t)(b->s - a->s) * m / 2);
+        o->t = a->t + (int32_t)((int64_t)(b->t - a->t) * m / 2);
+        o->r = a->r + (int32_t)((int64_t)(b->r - a->r) * m / 2);
+        o->g = a->g + (int32_t)((int64_t)(b->g - a->g) * m / 2);
+        o->b = a->b + (int32_t)((int64_t)(b->b - a->b) * m / 2);
+        return;
+    }
+    RDiv k;
+    rdiv_init(&k, den);
+    for (int i = 0; i < 4; i++) o->c[i] = a->c[i] + rdiv_q(&k, (int64_t)(b->c[i] - a->c[i]) * da);
+    o->s = a->s + rdiv_q(&k, (int64_t)(b->s - a->s) * da);
+    o->t = a->t + rdiv_q(&k, (int64_t)(b->t - a->t) * da);
+    o->r = a->r + rdiv_q(&k, (int64_t)(b->r - a->r) * da);
+    o->g = a->g + rdiv_q(&k, (int64_t)(b->g - a->g) * da);
+    o->b = a->b + rdiv_q(&k, (int64_t)(b->b - a->b) * da);
 }
 
 static int32_t plane_dist(const LVtx *v, int p) {
@@ -141,11 +155,17 @@ void ge_layer_triangle(const GeVtx *const v[3], int32_t depth) {
         p[i].s = v[i]->s, p[i].t = v[i]->t, p[i].r = v[i]->r, p[i].g = v[i]->g, p[i].b = v[i]->b;
     }
     int n = 3;
-    int inside = 1;
-    for (int i = 0; i < 3 && inside; i++)
+    int out_any = 0, out_all = 31; /* the planes one / all three vertices are outside of */
+    for (int i = 0; i < 3; i++) {
+        int out = 0;
         for (int q = 0; q < 5; q++)
-            if (plane_dist(&p[i], q) < 0) inside = 0;
-    if (!inside) n = clip_poly(p, 3, tmp);
+            if (plane_dist(&p[i], q) < 0) out |= 1 << q;
+        out_any |= out, out_all &= out;
+    }
+    int inside = !out_any;
+    /* all three outside the first plane clip_poly cuts at: it would leave nothing (and compute no crossings) */
+    if (out_any & out_all & -out_any) n = 0;
+    else if (!inside) n = clip_poly(p, 3, tmp);
     if (n < 3) {
         ge_nds_layer_stats[2]++;
         return;
