@@ -67,7 +67,8 @@ static void lerp_raw(const LVtx *a, const LVtx *b, int32_t da, int32_t db, LVtx 
     o->pv = 0;
 }
 
-static int32_t plane_dist(const LVtx *v, int p) {
+/* inline: called per vertex and plane (a call each was 1.7% of the Hyrule Field frame) */
+static inline __attribute__((always_inline)) int32_t plane_dist(const LVtx *v, int p) {
     switch (p) {
         case 0: return v->c[3] - LAYER_W_MIN;
         case 1: return v->c[3] - v->c[0];
