@@ -28,6 +28,7 @@ static u32 sRenderTicks, sGameTicks; /* OSTime units (46.875 MHz) */
  * skipped frames). gDsiFrameSkip: 0 off (default), 1 on (dsi_main.c: sd:/oot/settings.txt frameskip=1). */
 extern int gDsiFrameSkip;
 static int sBehindVbl, sSkippedLast;
+static u32 sPumpCycles; /* bus cycles of the audio updates: driver and mixer, for the stats */
 static unsigned sDrawn; /* updates drawn, for the stats */
 
 #ifdef DSI_DIAG /* hardware test builds: where the ARM9 is (dsi_platform.c dsi_diag_vblank) */
@@ -124,10 +125,20 @@ void PortGfx_RunTask(OSTask *task) {
         Audio_PortEnsureNullChannels();
         /* one audio update per retrace elapsed, as the N64 audio thread runs; a gameplay frame takes 8-10
          * retraces on the DSi, so the cap must cover that or the sound has a gap every frame */
-        if (!sPumpedVbl || due > 12) due = sPumpedVbl ? 12 : 1;
+#ifdef AUDIO_HW
+        enum { MAX_DUE = 20 }; /* no mixing: longer updates (a scene that fades in) can be covered too */
+#else
+        enum { MAX_DUE = 12 };
+#endif
+        if (!sPumpedVbl || due > MAX_DUE) due = sPumpedVbl ? MAX_DUE : 1;
         sPumpedVbl = dsi_vblank_count();
         DSI_STAGE(60);
-        while (due--) Port3ds_PumpAudio();
+        {
+            extern u32 (*rsp_prof_clock)(void);
+            u32 t0 = rsp_prof_clock ? rsp_prof_clock() : 0;
+            while (due--) Port3ds_PumpAudio();
+            if (rsp_prof_clock) sPumpCycles += rsp_prof_clock() - t0;
+        }
         DSI_STAGE(80);
         PortSram_Tick();
         DSI_STAGE(10); /* back to the game's logic */
@@ -311,8 +322,41 @@ void PortGfx_RunTask(OSTask *task) {
                   if (rsp_aud_op[i]) { snprintf(sOpName[i], sizeof sOpName[i], "AUD op %02x", i); PortDbgX(sOpName[i], rsp_aud_op[i]); } }
 #endif
             PortDbgX(" audio us/frame", gDsiAudioCycles / 2010);
+#ifdef AUDIO_HW
+            {
+                extern void dsi_audio_hw_stats(u32 out[4]);
+                u32 q[4];
+                dsi_audio_hw_stats(q);
+                gDsiAudioUnderruns = q[0]; /* times the ARM7 had no tick to play and held the notes */
+            }
+#endif
             PortDbgX(" audio underruns", gDsiAudioUnderruns);
             PortDbgX(" audio drops", gDsiAudioDrops);
+            PortDbgX(" audio driver+mix us/frame", sPumpCycles / 2010);
+            sPumpCycles = 0;
+            {
+                extern unsigned dsi_heap_free(void);
+                PortDbgX(" heap free", dsi_heap_free());
+            }
+#ifdef AUDIO_HW
+            {
+                extern u32 gAhwLoads, gAhwLoadBytes, gAhwNoRoom, gAhwStolen, gAhwLost, gAhwMaxNotes, gAhwClipped,
+                    gAhwFull, gAhwCacheUsed, gAhwLoadCycles;
+                extern void dsi_audio_hw_stats(u32 out[4]);
+                u32 q[4];
+                dsi_audio_hw_stats(q);
+                PortDbgX(" ahw dry/skipped", q[0] << 16 | q[1]);
+                PortDbgX(" ahw queued/busy", q[2] << 16 | q[3]);
+                PortDbgX(" ahw loads", gAhwLoads);
+                PortDbgX(" ahw load bytes", gAhwLoadBytes);
+                PortDbgX(" ahw load us total", gAhwLoadCycles / 34);
+                PortDbgX(" ahw cache used", gAhwCacheUsed);
+                PortDbgX(" ahw no room/full", gAhwNoRoom << 16 | gAhwFull);
+                PortDbgX(" ahw notes stolen/lost", gAhwStolen << 16 | gAhwLost);
+                PortDbgX(" ahw max notes", gAhwMaxNotes);
+                PortDbgX(" ahw clipped", gAhwClipped);
+            }
+#endif
             {
                 extern u32 gDsiAudioPeak;
                 PortDbgX(" audio peak", gDsiAudioPeak);
