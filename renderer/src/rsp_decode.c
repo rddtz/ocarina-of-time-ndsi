@@ -942,6 +942,9 @@ RSP_COLD static void modify_vtx(RspState *st, uint32_t w0, uint32_t w1) {
         unknown(st, G_MODIFYVTX);
         return;
     }
+#ifdef OBJ_CACHE
+    if (st->vtx_lost[i >> 5] >> (i & 31) & 1) obj_lost(st);
+#endif
     st->vtx[i].v.s = (int16_t)(w1 >> 16);
     st->vtx[i].v.t = (int16_t)w1;
     st->vtx[i].stamp = 0;

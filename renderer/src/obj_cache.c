@@ -101,6 +101,7 @@ typedef struct {
     uint32_t w0;
     const void *src;
 } ObjVload;
+#define VLOAD_ST (1u << 29) /* w0: not a load but a G_MODIFYVTX, src: its texture coordinates */
 typedef struct {
     const uint8_t *src;
     uint16_t dest, count;
@@ -634,6 +635,14 @@ void obj_rec_rdp(RspState *st, uint32_t op, uint32_t w0, uint32_t w1) {
             for (uint32_t i = dest >> 4; i < 16 && i * 16 < dest + count; i++) R.tluts_w |= 1u << i;
             break;
         }
+        case G_MODIFYVTX: /* kept with the loads, for obj_lost */
+            if (((w0 >> 16) & 0xFF) != G_MWO_POINT_ST || (w0 & 0xFFFF) >> 1 >= RSP_VTX_MAX) break;
+            if (R.vloads_n == OBJ_VLOADS || !(R.vtx >> ((w0 & 0xFFFF) >> 1) & 1)) {
+                obj_rec_abort();
+                break;
+            }
+            R.vloads[R.vloads_n].w0 = VLOAD_ST | (w0 & 0xFFFF) >> 1, R.vloads[R.vloads_n++].src = (const void *)(uintptr_t)w1;
+            break;
         case G_SETCOMBINE: R.wr |= G(OG_COMB); break;
         case G_SETPRIMCOLOR: R.wr |= G(OG_PRIM); break;
         case G_SETENVCOLOR: R.wr |= G(OG_ENV); break;
@@ -1108,6 +1117,12 @@ void obj_lost(RspState *st) {
         const ObjLost *l = &sLost[i];
         for (int k = 0; k < l->b->vloads_n; k++) {
             uint32_t w0 = l->b->vloads[k].w0, m = w0 >> 24 & 15;
+            if (w0 & VLOAD_ST) {
+                uint32_t w1 = (uint32_t)(uintptr_t)l->b->vloads[k].src;
+                RspVtx *v = &st->vtx[w0 & 0xFF];
+                v->v.s = (int16_t)(w1 >> 16), v->v.t = (int16_t)w1, v->stamp = 0;
+                continue;
+            }
             /* under the matrix and lighting of their time, then moved to the matrix of now (rsp_rebase.c) */
             if (m) mtx_n64_read(l->mw[m - 1], old.m);
             else old = l->m0;
