@@ -53,6 +53,14 @@ ifeq ($(GEO_CACHE),1)
 NDS_CFLAGS  += -DGEO_CACHE
 $(BUILD)/glue/dsi/src/game/dsi_gfx.o: GAME_CFLAGS += -DGEO_CACHE
 endif
+# AUDIO_HW=1: the game's notes play on the DS's 16 sound channels (dsi/src/game/dsi_audio_hw.c, dsi/arm7/audio_hw.c)
+# from samples converted at build time (tools/mksnd.py), without the N64's reverb and filters; AUDIO_HW=0: the
+# software mixer on the ARM9, with them (7 to 16 ms per frame more)
+AUDIO_HW ?= 1
+ifeq ($(AUDIO_HW),1)
+GAME_CFLAGS += -DAUDIO_HW
+NDS_CFLAGS  += -DAUDIO_HW
+endif
 # DSI_KEYS: scripted input for unattended tests, "frame:keys:frames;..." (keys: A B S=start Z R X Y E=select U D L G=right)
 ifneq ($(DSI_KEYS),)
 NDS_CFLAGS += -DDSI_AUTOKEYS='"$(DSI_KEYS)"'
@@ -133,6 +141,15 @@ $(MODE_STAMP):
 	@mkdir -p $(dir $@)
 	@rm -f $(BUILD)/mode_*.stamp
 	@touch $@
+# objects that depend on AUDIO_HW
+AUDIO_STAMP := $(BUILD)/audio_$(if $(filter 1,$(AUDIO_HW)),hw,sw).stamp
+$(AUDIO_STAMP):
+	@mkdir -p $(dir $@)
+	@rm -f $(BUILD)/audio_*.stamp
+	@touch $@
+$(addprefix $(BUILD)/game/src/audio/internal/,heap.o load.o playback.o synthesis.o thread.o seqplayer.o effects.o) \
+  $(BUILD)/nds/dsi/src/dsi_audio.o $(BUILD)/glue/dsi/src/game/dsi_audio_hw.o $(BUILD)/glue/dsi/src/game/dsi_gfx.o \
+  $(BUILD)/arm7.o: $(AUDIO_STAMP)
 $(BUILD)/nds/dsi/src/dsi_main.o $(BUILD)/nds/dsi/src/dsi_platform.o $(BUILD)/nds/dsi/src/dsi_panel.o \
   $(BUILD)/glue/dsi/src/game/dsi_gfx.o: $(MODE_STAMP)
 
@@ -179,19 +196,37 @@ $(NITRO)/oot/oot_dsi.vrom: $(VROM)
 	@mkdir -p $(dir $@)
 	ln -f $< $@
 
+# the sound samples of AUDIO_HW=1, a file of their own (the asset image stays as it is)
+SND_TOOL := $(BUILD)/dssnd
+SND      := $(BUILD)/oot_dsi.snd
+$(SND_TOOL): $(ROOT)/tools/dssnd.c $(ROOT)/tools/adpcm-xq/adpcm-lib.c
+	@mkdir -p $(dir $@)
+	cc -O2 -Wall -o $@ $^ -lm
+$(SND): $(SND_TOOL) $(ROOT)/tools/mksnd.py
+	python3 $(ROOT)/tools/mksnd.py $(SND_TOOL) $@
+$(NITRO)/oot/oot_dsi.snd: $(SND) $(AUDIO_STAMP)
+	@mkdir -p $(dir $@)
+	ln -f $< $@
+
 # ARM7: calico's default without maxmod, plus the DSi sound output setup (dsi/arm7/main.c)
 ARM7_ELF := $(BUILD)/arm7.elf
 $(BUILD)/arm7.o: $(ROOT)/dsi/arm7/main.c
 	@mkdir -p $(dir $@)
+	$(CC) -march=armv4t -mthumb -mcpu=arm7tdmi -O2 -Wall -DARM7 -D__NDS__ $(if $(filter 1,$(AUDIO_HW)),-DAUDIO_HW) -I$(DEVKITPRO)/calico/include -c -o $@ $<
+$(BUILD)/arm7_audio_hw.o: $(ROOT)/dsi/arm7/audio_hw.c $(ROOT)/dsi/src/dsi_audio_hw.h
+	@mkdir -p $(dir $@)
 	$(CC) -march=armv4t -mthumb -mcpu=arm7tdmi -O2 -Wall -DARM7 -D__NDS__ -I$(DEVKITPRO)/calico/include -c -o $@ $<
-$(ARM7_ELF): $(BUILD)/arm7.o
-	$(CC) -march=armv4t -mthumb -mcpu=arm7tdmi -specs=$(DEVKITPRO)/calico/share/ds7.specs $< -L$(DEVKITPRO)/calico/lib -lcalico_ds7 -o $@
+ARM7_OBJS := $(BUILD)/arm7.o $(if $(filter 1,$(AUDIO_HW)),$(BUILD)/arm7_audio_hw.o)
+$(ARM7_ELF): $(ARM7_OBJS)
+	$(CC) -march=armv4t -mthumb -mcpu=arm7tdmi -specs=$(DEVKITPRO)/calico/share/ds7.specs $(ARM7_OBJS) -L$(DEVKITPRO)/calico/lib -lcalico_ds7 -o $@
 
 # menu icon: Navi from the 3DS port (game/port/icon.png), 32x32 16 colors (tools/mkicon.py)
 ICON := $(ROOT)/dsi/icon.bmp
 $(ICON): $(GAME)/port/icon.png $(ROOT)/tools/mkicon.py
 	python3 -I $(ROOT)/tools/mkicon.py $< $@
-$(TARGET).nds: $(TARGET).elf $(ARM7_ELF) $(NITRO)/oot/oot_dsi.vrom $(ICON)
+$(TARGET).nds: $(TARGET).elf $(ARM7_ELF) $(NITRO)/oot/oot_dsi.vrom $(ICON) \
+  $(if $(filter 1,$(AUDIO_HW)),$(NITRO)/oot/oot_dsi.snd)
+	$(if $(filter 1,$(AUDIO_HW)),,@rm -f $(NITRO)/oot/oot_dsi.snd)
 	ndstool -c $@ -9 $< -7 $(ARM7_ELF) -d $(NITRO) -b $(ICON) "Ocarina of Time;DSi port;rddtz"
 
 clean:
