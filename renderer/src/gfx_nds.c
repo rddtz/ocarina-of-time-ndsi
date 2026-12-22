@@ -206,6 +206,12 @@ void gfx_prof_take(unsigned out[7]) {
     }
 }
 
+/* the same and the vertices loaded, without the reset */
+void gfx_prof_peek(unsigned out[8]) {
+    for (int i = 0; i < PROF_N && i < 7; i++) out[i] = sRsp.cnt.prof[i];
+    out[7] = sRsp.cnt.vtx_loaded;
+}
+
 void gfx_counts_take(unsigned out[3]) {
     out[0] = sRsp.cnt.shades, out[1] = sRsp.cnt.vtx_loaded, out[2] = sRsp.cnt.prog_compiles;
     sRsp.cnt.shades = sRsp.cnt.vtx_loaded = sRsp.cnt.prog_compiles = 0;

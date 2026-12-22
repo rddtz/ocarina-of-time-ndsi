@@ -51,6 +51,35 @@ static void show_fps(u32 busy) {
     sVbl = now;
 }
 
+#ifdef DSI_WORST /* debug: the frames from DSI_WORST on that took longest to render, and why (stats log) */
+static struct { u32 us, frame, recs, drops, texs, prof[8]; } sWorst[8]; /* prof: gfx_prof_peek */
+static unsigned sWorstN, sWorstOver; /* frames seen, frames over 30 ms */
+static void worst_note(u32 us, u32 frame) {
+    extern void gfx_prof_peek(unsigned out[8]);
+    static unsigned sRecs, sDrops, sTexs, sProf[8];
+    unsigned prof[8];
+    unsigned h, m, f, recs = 0, drops = 0, i, k = 0;
+#ifdef OBJ_CACHE
+    extern unsigned obj_stats[12];
+    recs = obj_stats[2] + obj_stats[3], drops = obj_stats[4];
+#endif
+    gfx_tex_stats(&h, &m, &f);
+    gfx_prof_peek(prof);
+    if (frame >= DSI_WORST) {
+        sWorstN++, sWorstOver += us > 30000;
+        for (i = 1; i < 8; i++)
+            if (sWorst[i].us < sWorst[k].us) k = i;
+        if (us > sWorst[k].us) {
+            sWorst[k].us = us, sWorst[k].frame = frame, sWorst[k].recs = recs - sRecs, sWorst[k].drops = drops - sDrops,
+            sWorst[k].texs = m - sTexs;
+            for (i = 0; i < 8; i++) sWorst[k].prof[i] = prof[i] >= sProf[i] ? prof[i] - sProf[i] : prof[i]; /* reset */
+        }
+    }
+    memcpy(sProf, prof, sizeof sProf);
+    sRecs = recs, sDrops = drops, sTexs = m;
+}
+#endif
+
 #ifdef DSI_DIAG /* hardware test builds: where the ARM9 is (dsi_platform.c dsi_diag_vblank) */
 extern volatile unsigned char gDsiStage;
 extern volatile unsigned gDsiDiagFrames;
@@ -109,8 +138,14 @@ void PortGfx_RunTask(OSTask *task) {
             gfx_start_frame();
             DSI_STAGE(30);
             gfx_run((union Gfx *)task->t.data_ptr);
-            sRenderTicks += (u32)(osGetTime() - t0);
-            busy += (u32)(osGetTime() - t0);
+            {
+                u32 dt = (u32)(osGetTime() - t0);
+                sRenderTicks += dt;
+                busy += dt;
+#ifdef DSI_WORST
+                worst_note(dt / 47, sFrames);
+#endif
+            }
             DSI_STAGE(40);
             gfx_end_frame(); /* waits for VBlank */
             sDrawn++;
@@ -351,6 +386,14 @@ void PortGfx_RunTask(OSTask *task) {
               if (rsp_aud[4] | rsp_aud[26]) for (i = 4; i < 8; i++) PortDbgX("AUD flat cc/gm/l", rsp_aud_last[i]);
               for (i = 0; i < 256; i++)
                   if (rsp_aud_op[i]) { snprintf(sOpName[i], sizeof sOpName[i], "AUD op %02x", i); PortDbgX(sOpName[i], rsp_aud_op[i]); } }
+#endif
+#ifdef DSI_WORST
+            { int i, j;
+              PortDbgX("WORST frames", sWorstN); PortDbgX("WORST over 30 ms", sWorstOver);
+              for (i = 0; i < 8; i++) {
+                  PortDbgX("WORST us", sWorst[i].us); PortDbgX("WORST  frame", sWorst[i].frame);
+                  PortDbgX("WORST  recs/drops", sWorst[i].recs << 16 | sWorst[i].drops); PortDbgX("WORST  tex", sWorst[i].texs);
+                  for (j = 0; j < 8; j++) PortDbgX("WORST   prof", j < 7 ? sWorst[i].prof[j] * 10 / 335 : sWorst[i].prof[j]); } }
 #endif
             PortDbgX(" audio us/frame", gDsiAudioCycles / 2010);
 #ifdef AUDIO_HW
