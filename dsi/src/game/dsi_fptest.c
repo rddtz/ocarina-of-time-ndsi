@@ -19,11 +19,12 @@ typedef union {
     u32 u;
 } FpBits;
 
-#define FP_NTEST 4
+#define FP_NTEST 5
 static const char* const sName[FP_NTEST][2] = { { "FPTEST ftofix bad", "FPTEST ftofix n" },
                                                 { "FPTEST ltkey bad", "FPTEST ltkey n" },
                                                 { "FPTEST sqbound bad", "FPTEST sqbound n" },
-                                                { "FPTEST sincos bad", "FPTEST sincos n" } };
+                                                { "FPTEST sincos bad", "FPTEST sincos n" },
+                                                { "FPTEST arith bad", "FPTEST arith n" } };
 static u32 sRes[FP_NTEST][2];
 
 /* a few low mantissa bits that vary between samples */
@@ -155,6 +156,58 @@ static void test_sincos(void) {
     sRes[3][0] = bad, sRes[3][1] = n;
 }
 
+/* add, subtract, multiply, divide (dsi_fparith.s) against libgcc's: game-like values, close and opposite pairs (ties,
+ * cancellation), small and large exponents, any bits, zeros */
+u32 __gcc_fadd(u32 a, u32 b);
+u32 __gcc_fsub(u32 a, u32 b);
+u32 __gcc_fmul(u32 a, u32 b);
+u32 __gcc_fdiv(u32 a, u32 b);
+u32 __aeabi_fadd(u32 a, u32 b);
+u32 __aeabi_fsub(u32 a, u32 b);
+u32 __aeabi_fmul(u32 a, u32 b);
+u32 __aeabi_fdiv(u32 a, u32 b);
+
+static u32 sFpSeed = 0x2545F491;
+static u32 fp_rand(void) {
+    sFpSeed ^= sFpSeed << 13, sFpSeed ^= sFpSeed >> 17, sFpSeed ^= sFpSeed << 5;
+    return sFpSeed;
+}
+
+static u32 fp_operand(u32 other) {
+    u32 r = fp_rand(), q = fp_rand();
+    switch (q >> 29) {
+        case 0:
+            return r;
+        case 1:
+            return (other ^ 0x80000000u) + (q % 17) - 8;
+        case 2:
+            return (other & 0x7F800000u) + (r & 0x807FFFFFu) + (((q % 5) - 2) << 23);
+        case 3:
+            return (r & 0x80000000u) | ((120 + q % 16) << 23) | ((r & 0x7FF) << (q >> 8) % 13);
+        case 4:
+            return (r & 0x807FFFFFu) | ((q % 40) << 23);
+        case 5:
+            return (r & 0x807FFFFFu) | ((215 + q % 41) << 23);
+        case 6:
+            return (q & 1) ? r & 0x80000000u : (other & 0x7F800000u) | (r & 0x80000000u);
+        default:
+            return (r & 0x807FFFFFu) | ((100 + q % 56) << 23);
+    }
+}
+
+static void test_arith(void) {
+    u32 bad = 0, n = 0, i;
+    for (i = 0; i < 1000000; i++) {
+        u32 a = fp_operand(0x3F800000), b = fp_operand(a);
+        bad += __aeabi_fadd(a, b) != __gcc_fadd(a, b);
+        bad += __aeabi_fsub(b, a) != __gcc_fsub(b, a);
+        bad += __aeabi_fmul(a, b) != __gcc_fmul(a, b);
+        bad += __aeabi_fdiv(a, b) != __gcc_fdiv(a, b);
+        n += 4;
+    }
+    sRes[4][0] = bad, sRes[4][1] = n;
+}
+
 /* run once (first call), then log the results: on every stats page, so the ring log keeps them */
 void dsi_fp_selftest(void) {
     static int sDone;
@@ -165,6 +218,7 @@ void dsi_fp_selftest(void) {
         test_ltkey();
         test_sqbound();
         test_sincos();
+        test_arith();
     }
     for (k = 0; k < FP_NTEST; k++) {
         PortDbgX(sName[k][0], sRes[k][0]);
