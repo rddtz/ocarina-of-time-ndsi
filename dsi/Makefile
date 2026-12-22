@@ -164,7 +164,7 @@ $(AUDIO_STAMP):
 	@touch $@
 $(addprefix $(BUILD)/game/src/audio/internal/,heap.o load.o playback.o synthesis.o thread.o seqplayer.o effects.o) \
   $(BUILD)/nds/dsi/src/dsi_audio.o $(BUILD)/glue/dsi/src/game/dsi_audio_hw.o $(BUILD)/glue/dsi/src/game/dsi_gfx.o \
-  $(BUILD)/arm7.o: $(AUDIO_STAMP)
+  $(BUILD)/game/port/src/audio_microcode.o $(BUILD)/arm7.o: $(AUDIO_STAMP)
 $(BUILD)/nds/dsi/src/dsi_main.o $(BUILD)/nds/dsi/src/dsi_platform.o $(BUILD)/nds/dsi/src/dsi_panel.o \
   $(BUILD)/glue/dsi/src/game/dsi_gfx.o: $(MODE_STAMP)
 
