@@ -255,6 +255,10 @@ typedef struct {
 static ObjLost sLost[16]; /* blocks whose vertex loads were skipped, oldest first */
 static int sLostN;
 static uint32_t sRecFrame, sRecCount;
+#define OBJ_VOLATILE 16
+static struct {
+    uintptr_t lo, hi;
+} sVolatile[OBJ_VOLATILE];
 static RspLights sGeLights; /* the lights the GE holds */
 static int sGeLightsOk;
 
@@ -288,6 +292,8 @@ void obj_init(RspState *st, const GeBackend *real) {
 
 /* the game rewrote [lo, hi): the blocks made from it go (their arena space with the next drop_all) */
 void obj_invalidate_range(uintptr_t lo, uintptr_t hi) {
+    for (int i = 0; i < OBJ_VOLATILE; i++)
+        if (sVolatile[i].lo < hi && lo < sVolatile[i].hi) sVolatile[i].lo = sVolatile[i].hi = 0;
     if (!sSt || !sSt->obj_on || lo >= sHi || hi <= sLo) return;
     for (int i = 0; i < OBJ_PCS; i++) {
         ObjPc *e = &sPcs[i];
@@ -299,6 +305,23 @@ void obj_invalidate_range(uintptr_t lo, uintptr_t hi) {
         }
     }
     obj_lost_clear(); /* between frames: nothing uses them any more */
+}
+
+/* the game rewrites the vertices in [lo, hi) as it runs (six actors fade theirs by alpha): drawn live from now on,
+ * until something else is loaded there */
+void obj_volatile_range(uintptr_t lo, uintptr_t hi) {
+    static int next;
+    for (int i = 0; i < OBJ_VOLATILE; i++)
+        if (sVolatile[i].lo <= lo && hi <= sVolatile[i].hi) return;
+    obj_invalidate_range(lo, hi);
+    sVolatile[next].lo = lo, sVolatile[next].hi = hi;
+    next = (next + 1) % OBJ_VOLATILE;
+}
+
+static int is_volatile(uintptr_t lo, uintptr_t hi) {
+    for (int i = 0; i < OBJ_VOLATILE; i++)
+        if (sVolatile[i].lo < hi && lo < sVolatile[i].hi) return 1;
+    return 0;
 }
 
 static ObjPc *pc_find(const Gfx *pc) {
@@ -535,6 +558,10 @@ void obj_rec_vtx(RspState *st, uint32_t w0, uint32_t w1) {
     }
     const Vtx *src = st->resolve(w1, st->seg);
     if (!src) return;
+    if (is_volatile((uintptr_t)src, (uintptr_t)(src + n))) {
+        obj_rec_abort();
+        return;
+    }
     R.gm_rd |= (G_LIGHTING | G_TEXTURE_GEN) & ~R.gm_wr;
     int lit = (st->geometry_mode & G_LIGHTING) != 0;
     /* the opcode's byte holds the matrix and G_LIGHTING */

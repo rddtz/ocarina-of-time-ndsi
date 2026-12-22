@@ -197,6 +197,14 @@ void gfx_texture_cache_invalidate_range(const void *start, u32 size) {
     extern void gfx_nds_invalidate_range(const void *start, uint32_t size);
     gfx_nds_invalidate_range(start, size);
 }
+/* object vertices the game rewrites in place: not kept by the geometry cache */
+void Port_VerticesRewritten(const void *start, u32 size) {
+#ifdef OBJ_CACHE
+    extern void obj_volatile_range(uintptr_t lo, uintptr_t hi);
+    obj_volatile_range((uintptr_t)start, (uintptr_t)start + size);
+#endif
+    (void)start, (void)size;
+}
 
 /* ---- assets come from the VROM image only: no natively linked asset map ---- */
 typedef struct { void *romStart, *romEnd, *native; } VromMapEntry;

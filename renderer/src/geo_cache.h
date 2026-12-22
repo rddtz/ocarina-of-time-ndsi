@@ -44,6 +44,7 @@ extern unsigned geo_stats[10];
 void obj_init(RspState *st, const GeBackend *real);
 void obj_backend_init(void);
 void obj_invalidate_range(uintptr_t lo, uintptr_t hi);
+void obj_volatile_range(uintptr_t lo, uintptr_t hi);
 const Gfx *obj_start(RspState *st, const Gfx *pc, const Gfx **stack, int *depth);
 void obj_rec_abort(void);
 void obj_rec_end(RspState *st);
