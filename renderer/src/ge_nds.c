@@ -234,7 +234,7 @@ static void load4x4(const int32_t m[16]) {
  * truncated), for cpu_clip */
 static int32_t sMv[16], sProj[16], sClipM[16];
 static int sClipDirty = 1;
-static int sSkyOn; /* the sky's matrices are loaded over the game's (sky_begin) */
+static int sSkyOn; /* the sky's or a decal's matrices are loaded over the game's (clip_push) */
 
 static void clip_update(void) {
     for (int i = 0; i < 4; i++)
@@ -380,6 +380,7 @@ GE_COLD void ge_nds_capture_release(void) {
 
 GE_COLD static void end_frame(void *ctx) {
     (void)ctx;
+    if (sSkyOn) ge_nds_sky_end();
     {
         /* the GE is behind the CPU: counts of the part of the frame it has processed (stats only) */
         unsigned p = GFX_POLYGON_RAM_USAGE, v = GFX_VERTEX_RAM_USAGE;
@@ -480,26 +481,39 @@ GE_COLD int32_t ge_nds_sky_scale(void) {
     return sScale = (int32_t)(k * 256.0f);
 }
 
-GE_COLD static void sky_begin(int32_t k) {
-    int32_t m[16];
-    for (int i = 0; i < 16; i++)
-        m[i] = (i & 3) == 2 ? 0 : (int32_t)(((int64_t)sClipM[i] * k) >> (i < 12 ? 8 + SKY_VTX_SHIFT : 8));
+/* m as the whole modelview * projection, until ge_nds_sky_end */
+GE_COLD static void clip_push(const int32_t m[16]) {
     ge_gx1(GX_MTX_MODE, GL_PROJECTION);
-    gx0(GX_MTX_PUSH);
+    if (!sSkyOn) gx0(GX_MTX_PUSH);
     gx_mtx4x4(m);
     ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
+    if (sSkyOn) return;
     gx0(GX_MTX_PUSH);
     gx0(GX_MTX_IDENTITY);
     sSkyOn = 1;
 }
 
+GE_COLD static void sky_begin(int32_t k) {
+    int32_t m[16];
+    for (int i = 0; i < 16; i++)
+        m[i] = (i & 3) == 2 ? 0 : (int32_t)(((int64_t)sClipM[i] * k) >> (i < 12 ? 8 + SKY_VTX_SHIFT : 8));
+    clip_push(m);
+}
+
 GE_COLD void ge_nds_sky_end(void) {
     if (!sSkyOn) return;
     sSkyOn = 0;
+#ifdef GEO_CACHE
+    u32 *rec = ge_rec_ptr; /* not a command of the block being recorded */
+    ge_rec_ptr = 0;
+#endif
     ge_gx1(GX_MTX_POP, 1);
     ge_gx1(GX_MTX_MODE, GL_PROJECTION);
     ge_gx1(GX_MTX_POP, 1);
     ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
+#ifdef GEO_CACHE
+    ge_rec_ptr = rec;
+#endif
 }
 
 GE_COLD static void sky_triangle(const GeVtx *const v[3], int32_t k) {
@@ -570,7 +584,7 @@ static int32_t sDepth;
 static void set_depth(void *ctx, int mode, int32_t d) {
     (void)ctx;
     int flat = mode == GE_DEPTH_FLAT, was = sDepthMode == GE_DEPTH_FLAT;
-    if (sSkyOn && mode != GE_DEPTH_SKY) ge_nds_sky_end();
+    if (sSkyOn && mode != sDepthMode) ge_nds_sky_end();
     sDepthMode = mode;
     sDepth = d;
     if (flat != was) { /* the polygon ID range changes (poly_fmt) */
@@ -722,8 +736,44 @@ __attribute__((noinline)) static void triangle_other(const GeVtx *a, const GeVtx
     decal_triangle(a, b, c);
 }
 
+#ifdef DECAL_DIRECT
+/* A decal whose W changes by less than 2 times: clip X, Y, Z and W all scaled by 1 - 2^-n keep the screen position
+ * and pull it toward the camera, by DECAL_LIFT + W / 1024 to 4 times that. The matrix serves all the triangles with
+ * the same modelview and n. 0: not such a triangle */
+GE_COLD static int decal_direct(const GeVtx *a, const GeVtx *b, const GeVtx *c) {
+    static int sN;
+    const GeVtx *v[3] = {a, b, c};
+    if (sClipDirty) clip_update();
+    int32_t lo = INT32_MAX, hi = INT32_MIN;
+    for (int i = 0; i < 3; i++) {
+        int32_t w = (int32_t)(((int64_t)v[i]->x * sClipM[3] + (int64_t)v[i]->y * sClipM[7] +
+                               (int64_t)v[i]->z * sClipM[11] + ((int64_t)sClipM[15] << 12)) >> 12);
+        if (w < lo) lo = w;
+        if (w > hi) hi = w;
+    }
+    if (lo <= 4 * DECAL_LIFT || hi >> 1 > lo) return 0;
+    int n = 2;
+    int32_t need = DECAL_LIFT + (lo >> 10);
+    while (n < 9 && lo >> (n + 1) >= need) n++;
+    if (!sSkyOn || n != sN) {
+        int32_t m[16];
+        for (int i = 0; i < 16; i++) m[i] = sClipM[i] - (sClipM[i] >> n);
+        clip_push(m);
+        sN = n;
+    }
+    vertex(a);
+    vertex(b);
+    vertex(c);
+    return 1;
+}
+#endif
+
 /* a decal: pulled toward the camera (depth_rewrite), sent through clip coordinates */
 GE_COLD static void decal_triangle(const GeVtx *a, const GeVtx *b, const GeVtx *c) {
+#ifdef DECAL_DIRECT
+    if (decal_direct(a, b, c)) return;
+    if (sSkyOn) ge_nds_sky_end();
+#endif
     const GeVtx *v[3] = {a, b, c};
     int32_t clip[3][4];
     for (int i = 0; i < 3; i++) pos_test(v[i], clip[i]);
@@ -803,11 +853,13 @@ GE_COLD int ge_nds_dma_busy(void) {
 
 GE_COLD void ge_nds_dma_wait(void) {
     while (DMA_CR(GEO_DMA) & DMA_BUSY) {}
+    if (sSkyOn) ge_nds_sky_end(); /* a block's own matrices follow */
 }
 
 /* words must be out of the data cache (ge_nds_dc_flush) */
 GE_COLD void ge_nds_dma_send(const u32 *w, u32 n) {
     while (DMA_CR(GEO_DMA) & DMA_BUSY) {}
+    if (sSkyOn) ge_nds_sky_end();
     if (!n) return;
     DMA_SRC(GEO_DMA) = (u32)w;
     DMA_DEST(GEO_DMA) = 0x4000400;
@@ -879,6 +931,7 @@ int ge_nds_dump_rects;
 /* Screen quad over the full screen, at its layer depth. A few dozen per frame: main RAM. */
 GE_COLD static void rect(void *ctx, const GeRect *r) {
     (void)ctx;
+    if (sSkyOn) ge_nds_sky_end();
     if (ge_nds_dump_rects > 0 && dsi_print) {
         char b[96];
         ge_nds_dump_rects--;

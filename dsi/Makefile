@@ -66,6 +66,11 @@ SKY_DIRECT ?= 1
 ifeq ($(SKY_DIRECT),1)
 NDS_CFLAGS  += -DSKY_DIRECT
 endif
+# DECAL_DIRECT=1 (default): decals drawn through one scaled matrix instead of CPU clip coordinates per triangle
+DECAL_DIRECT ?= 1
+ifeq ($(DECAL_DIRECT),1)
+NDS_CFLAGS  += -DDECAL_DIRECT
+endif
 # OBJ_CACHE=1 (default, needs GEO_CACHE): actors' display lists kept as GE commands too, lit by the GE's lights
 # (renderer/src/obj_cache.c); OBJ_CACHE=0 turns it off. NDS_EXTRA=-DOBJ_NO_GE_LIGHT: their colors made by the CPU
 OBJ_CACHE ?= $(GEO_CACHE)
