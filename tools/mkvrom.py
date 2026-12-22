@@ -22,6 +22,7 @@ import concurrent.futures as cf
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 
@@ -175,6 +176,35 @@ def link_segment(name, objs, syms):
     return None
 
 
+def fix_cut_lists(name, data, rom):
+    """Lists the asset extraction cut short: the entries it missed are raw big-endian bytes in the segment.
+    Paths, with their points: a boulder's in the Gerudo Training Ground (and an unused header of the castle
+    courtyard). Cameras: those of the water in Gerudo Valley, the Desert Colossus, Hyrule Castle, Morpha's room."""
+    data, paths, cams = bytearray(data), 0, 0
+    for line in run([NM, "-S", "--defined-only", os.path.join(SEG_DIR, name + ".elf")]).splitlines():
+        p = line.split()
+        if len(p) != 4:
+            continue
+        at = (int(p[0], 16) & 0xFFFFFF) + int(p[1], 16)
+        while p[3].endswith("_BgCamList") and at + 8 <= len(data):
+            setting, rest = struct.unpack_from(">H6s", rom, at)
+            if not 0 < setting < 0x42 or any(rest):
+                break
+            struct.pack_into("<H", data, at, setting)
+            at, cams = at + 8, cams + 1
+        while p[3].endswith("_PathList") and at + 8 <= len(data):
+            count, pad, points = struct.unpack_from(">B3sI", rom, at)
+            seg, off = points >> 24, points & 0xFFFFFF
+            if not count or any(pad) or seg != 2 or off + 6 * count > len(data):
+                break
+            struct.pack_into("<B3xI", data, at, count, tag(points))
+            struct.pack_into("<%dh" % (3 * count), data, off, *struct.unpack_from(">%dh" % (3 * count), rom, off))
+            at, paths = at + 8, paths + 1
+    if paths or cams:
+        print(f"{name}: {paths} paths, {cams} cameras past the extracted lists")
+    return bytes(data)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-j", type=int, default=os.cpu_count())
@@ -217,12 +247,17 @@ def main():
 
     shutil.copyfile(base_rom, IMAGE + ".tmp")
     with open(IMAGE + ".tmp", "r+b") as img:
+        rom = img.read()
+        img.seek(0)
         # cartridge header (country code at 0x3E) from the user's own ROM: the N64 build defaults to region J
         with open(os.path.join(GAME, "baseroms", VERSION, "baserom.z64"), "rb") as orig:
             img.write(orig.read(0x40))
         for name in plan:
             data = open(os.path.join(SEG_DIR, name + ".bin"), "rb").read()
-            img.seek(syms[f"_{name}SegmentRomStart"])
+            start = syms[f"_{name}SegmentRomStart"]
+            if name.endswith("_scene"):
+                data = fix_cut_lists(name, data, rom[start:syms[f"_{name}SegmentRomEnd"]])
+            img.seek(start)
             img.write(data)
     os.replace(IMAGE + ".tmp", IMAGE)
     print(f"wrote {IMAGE} ({os.path.getsize(IMAGE)} bytes), {len(plan)} segments native")
