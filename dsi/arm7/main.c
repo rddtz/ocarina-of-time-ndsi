@@ -2,6 +2,9 @@
  * In DSi mode the NITRO sound channels reach the speakers only if SNDEXCNT is enabled, unmuted and mixes
  * the NITRO side in; a launcher may leave it DSP-only or muted (silent on hardware, fine in melonDS). */
 #include <calico.h>
+#ifdef AUDIO_HW
+extern void audio_hw_init(void); /* audio_hw.c */
+#endif
 
 /* Wanted SNDEXCNT: enabled, unmuted, NITRO 8/8 and DSP 0/8, other bits (I2S frequency) as found. GBATEK: the
  * frequency bit changes only while bit 15 is clear, so a change goes through a disabled write first. Kept
@@ -33,6 +36,9 @@ int main(void) {
     touchInit();
     touchStartServer(80, 28);
     soundStartServer(12);
+#ifdef AUDIO_HW
+    audio_hw_init();
+#endif
     pmSoundSetAmpPower(true); /* speaker amplifier (the sound server switches it with soundPowerOn too) */
     sndex_setup();
     micStartServer(4);
