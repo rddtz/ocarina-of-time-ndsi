@@ -3,6 +3,7 @@
 #include <nds.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <malloc.h>
 #include <string.h>
 
 /* ---- logging: bottom screen + a RAM ring read over GDB (g_dsi_log) ---- */
@@ -92,6 +93,10 @@ void linearFree(void *p) {
 }
 u32 linearSpaceFree(void) {
     return 0;
+}
+
+unsigned dsi_heap_free(void) { /* free blocks inside the heap + what it has not grown into yet */
+    return (unsigned)mallinfo().fordblks + (unsigned)(getHeapLimit() - getHeapEnd());
 }
 
 /* ---- audio: dsi_audio.c ---- */

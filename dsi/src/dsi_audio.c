@@ -7,6 +7,18 @@
 #include <string.h>
 #include <stdlib.h>
 
+#ifdef AUDIO_HW /* the notes play on the sound channels (dsi_audio_hw.h): nothing below is mixed or streamed */
+#include <calico/nds/pxi.h>
+#include "dsi_audio_hw.h"
+void dsi_audio_hw_start(AhwShared *shared) {
+    soundInit();
+    soundPowerOn();
+    soundSetMixerVolume(127);
+    pxiWaitRemote(PxiChannel_User0);
+    pxiSend(PxiChannel_User0, (u32)shared >> 5);
+}
+#endif
+
 #define RATE 16000 /* game/src/audio/internal/heap.c halves the N64 rate on DSi */
 #define RING 4096 /* samples per channel, 256 ms */
 #define LEAD 128  /* samples kept between the play position and fresh writes after an underrun */
@@ -62,6 +74,9 @@ void Port3ds_AudioTaskRun(void *task) {
 }
 
 void Port3ds_AudioSubmitAi(const s16 *stereo, int nframes) {
+#ifdef AUDIO_HW
+    return; /* silence: only the driver's buffer rotation is left */
+#endif
     if (!stereo || nframes <= 0) return;
     gDsiAudioSamples += (u32)nframes;
     if (!sRing[0]) {
