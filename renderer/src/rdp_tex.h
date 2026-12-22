@@ -42,6 +42,10 @@ void rdp_tlut_invalidate_range(const void *start, uint32_t size);
  * pool): never remembered */
 void rdp_tlut_set_volatile_range(const void *start, uint32_t size);
 
+int rdp_tlut_is_volatile(const uint8_t *src);
+/* the G_LOADTLUT of count entries at s to entry dest */
+void rdp_tlut_load(RdpTex *t, const uint8_t *s, uint32_t dest, uint32_t count);
+
 /* Texture the given tile samples. 0 ok, -1 nothing loaded or too big. */
 int rdp_tex_desc(const RdpTex *t, int tile, TexDesc *out);
 

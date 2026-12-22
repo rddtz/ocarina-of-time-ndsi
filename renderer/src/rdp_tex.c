@@ -81,13 +81,17 @@ void rdp_tlut_set_volatile_range(const void *start, uint32_t size) {
     sVolLo = (const uint8_t *)start, sVolHi = sVolLo + size;
 }
 
+int rdp_tlut_is_volatile(const uint8_t *src) {
+    return src >= sVolLo && src < sVolHi;
+}
+
 void rdp_load_tlut(RdpTex *t, uint32_t w0, uint32_t w1) {
     (void)w0;
     const RdpTile *d = &t->tile[F(w1, 24, 3)];
-    uint32_t dest = d->tmem >= 256 ? d->tmem - 256u : 0;
-    uint32_t count = F(w1, 14, 10) + 1;
-    const uint8_t *s = t->img;
-    if (!s) return;
+    if (t->img) rdp_tlut_load(t, t->img, d->tmem >= 256 ? d->tmem - 256u : 0, F(w1, 14, 10) + 1);
+}
+
+void rdp_tlut_load(RdpTex *t, const uint8_t *s, uint32_t dest, uint32_t count) {
     if (dest + count > 256) count = 256 - dest;
     unsigned m = (((uintptr_t)s >> 3) ^ (dest >> 4)) & (TLUT_MEMO - 1);
     int memo = sTlutMemo[m].src == s && sTlutMemo[m].count == count && sTlutMemo[m].dest == dest;
