@@ -121,8 +121,10 @@ NDS_OBJS  := $(patsubst $(ROOT)/%.c,$(BUILD)/nds/%.o,$(filter-out $(REND_HOT),$(
 # single-precision soft-float (ARM code in libgcc), called all over the game logic: from ITCM too, as copies of
 # the libgcc members renamed *.itcm.o; linked before libgcc, so its own members are not pulled in
 LIBGCC    := $(shell $(DEVKITARM)/bin/arm-none-eabi-gcc $(ARCH) -print-libgcc-file-name)
-FP_ITCM   := $(addprefix $(BUILD)/fp/,$(addsuffix .itcm.o,_arm_addsubsf3 _arm_muldivsf3 _arm_cmpsf2 _arm_unordsf2 \
-             _arm_fixsfsi))
+FP_ITCM   := $(addprefix $(BUILD)/fp/,$(addsuffix .itcm.o,_arm_cmpsf2 _arm_unordsf2 _arm_fixsfsi))
+# add, multiply and divide: dsi_fparith.s in ITCM; libgcc's own, renamed __gcc_*, in main RAM for its rare cases
+FP_ITCM   += $(BUILD)/fp/dsi_fparith.itcm.o
+FP_ITCM   += $(addprefix $(BUILD)/fp/,_arm_addsubsf3.slow.o _arm_muldivsf3.slow.o)
 OBJS      := $(GAME_OBJS) $(NDS_OBJS) $(GLUE_OBJS) $(FP_ITCM)
 
 comma := ,
@@ -175,6 +177,18 @@ $(BUILD)/fp/%.itcm.o: $(LIBGCC) $(firstword $(MAKEFILE_LIST)) # the recipe weake
 	  $(DEVKITARM)/bin/arm-none-eabi-objcopy -W __aeabi_i2f -W __floatsisf -W __aeabi_ui2f -W __floatunsisf \
 	    -W __aeabi_fcmpeq -W __aeabi_fcmplt -W __aeabi_fcmple -W __aeabi_fcmpge -W __aeabi_fcmpgt $*.o $*.itcm.o && \
 	  rm $*.o
+
+$(BUILD)/fp/%.slow.o: $(LIBGCC) $(firstword $(MAKEFILE_LIST))
+	@mkdir -p $(dir $@)
+	cd $(dir $@) && $(DEVKITARM)/bin/arm-none-eabi-ar x $(LIBGCC) $*.o && \
+	  $(DEVKITARM)/bin/arm-none-eabi-objcopy -W __aeabi_i2f -W __floatsisf -W __aeabi_ui2f -W __floatunsisf \
+	    $(foreach s,frsub fsub fadd fmul fdiv,--redefine-sym __aeabi_$(s)=__gcc_$(s)) \
+	    $(foreach s,addsf3 subsf3 mulsf3 divsf3,--redefine-sym __$(s)=__gcc_$(s)) $*.o $*.slow.o && \
+	  rm $*.o
+
+$(BUILD)/fp/dsi_fparith.itcm.o: $(ROOT)/dsi/src/dsi_fparith.s
+	@mkdir -p $(dir $@)
+	$(CC) -x assembler-with-cpp $(ARCH) -c -o $@ $<
 
 $(BUILD)/nds/%.o: $(ROOT)/%.c
 	@mkdir -p $(dir $@)
