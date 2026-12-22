@@ -96,7 +96,22 @@ static int two_pass_alpha_eval(uint64_t combine, int two, const CcInputs *in) {
  * 1 TEXEL0, 2 TEXEL1, 3-5 PRIM/SHADE/ENV, 6 PRIM_LOD_FRAC, 7 zero. Epona's thighs and shoulders (I8 textures,
  * TEX_EDGE render mode, combiner alpha 1) were cut wherever the texture was dark: the DS took the intensity as
  * alpha. Cycle fields as unpack() in rsp_cc.c. */
+static int alpha_reads_texel(uint64_t combine, int two_cycle);
+
+/* remembered per combine: asked at each texture change */
 int cc_alpha_reads_texel(uint64_t combine, int two_cycle) {
+    static struct {
+        uint64_t combine;
+        uint8_t two, reads, valid;
+    } memo[64];
+    uint32_t h = ((uint32_t)combine ^ (uint32_t)(combine >> 32) * 5u) * 2654435761u >> 26;
+    __typeof__(&memo[0]) m = &memo[h];
+    if (!m->valid || m->combine != combine || m->two != two_cycle)
+        m->combine = combine, m->two = (uint8_t)two_cycle, m->valid = 1, m->reads = (uint8_t)alpha_reads_texel(combine, two_cycle);
+    return m->reads;
+}
+
+static int alpha_reads_texel(uint64_t combine, int two_cycle) {
     uint32_t w0 = (uint32_t)(combine >> 32), w1 = (uint32_t)combine;
     int dep = 0; /* COMBINED of the first cycle carries no texel */
     for (int n = 0; n <= two_cycle; n++) {

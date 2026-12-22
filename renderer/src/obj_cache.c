@@ -445,8 +445,10 @@ static void send_lights(const RspLights *l) {
             continue;
         }
         const int8_t *d = l->slot[i].dir;
-        int32_t q = d[0] * d[0] + d[1] * d[1] + d[2] * d[2], len = 1;
-        while (len * len < q * 16) len++; /* length * 4, up to 888; once per light change */
+        int32_t q = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) * 16, len = 0;
+        for (int32_t bit = 512; bit; bit >>= 1)
+            if ((len | bit) * (len | bit) <= q) len |= bit; /* length * 4, up to 888 */
+        if (!len) len = 1;
         uint32_t v = 0;
         for (int j = 0; j < 3; j++) {
             int32_t c = -d[j] * 4 * 511 / len; /* the GE wants the direction the light travels */
