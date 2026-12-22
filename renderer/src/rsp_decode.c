@@ -934,6 +934,19 @@ static void color8(uint32_t w1, uint8_t c[4]) {
     c[0] = (uint8_t)(w1 >> 24), c[1] = (uint8_t)(w1 >> 16), c[2] = (uint8_t)(w1 >> 8), c[3] = (uint8_t)w1;
 }
 
+/* G_MODIFYVTX: new texture coordinates for a loaded vertex (Ruto, shopkeepers, bosses). On the N64 they replace the
+ * ones G_VTX already scaled (G_TEXTURE); every list that has the command uses the full scale, so they go in as is. */
+RSP_COLD static void modify_vtx(RspState *st, uint32_t w0, uint32_t w1) {
+    uint32_t i = (w0 & 0xFFFF) >> 1;
+    if (i >= RSP_VTX_MAX || ((w0 >> 16) & 0xFF) != G_MWO_POINT_ST) {
+        unknown(st, G_MODIFYVTX);
+        return;
+    }
+    st->vtx[i].v.s = (int16_t)(w1 >> 16);
+    st->vtx[i].v.t = (int16_t)w1;
+    st->vtx[i].stamp = 0;
+}
+
 /* RDP and texture-related commands. Returns 0 if op is not one of them. */
 static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
 #ifdef GEO_CACHE
@@ -943,6 +956,7 @@ static int rdp_cmd(RspState *st, uint8_t op, uint32_t w0, uint32_t w1) {
         if (++st->shade_stamp == 0) st->shade_stamp = 1; /* 0 marks freshly loaded vertices */
     }
     switch (op) {
+        case G_MODIFYVTX: modify_vtx(st, w0, w1); break;
         case G_TEXTURE:
             if ((w0 >> 11) & 7) AUD(TEX_LEVEL);
             st->tex_sc = (uint16_t)(w1 >> 16);
