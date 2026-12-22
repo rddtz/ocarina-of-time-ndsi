@@ -144,9 +144,23 @@ static u32 autokeys(void) {
 }
 #endif
 
+/* Buttons pressed since the last update's poll: the N64 reads the pad every retrace, but here an update takes 3 to 5
+ * of them and a quick press could start and end between two polls (on_vblank; dsi_panel_scan does it for touches). */
+static vu32 sKeysTapped;
+static u32 sKeysScanned;
+static void keys_scan(void) {
+    u32 now = keypadGetState();
+    sKeysTapped |= now & ~sKeysScanned;
+    sKeysScanned = now;
+}
+
 unsigned short PortInput_GetPad(signed char *outX, signed char *outY) {
     scanKeys();
     u32 k = keysHeld();
+    int irq = enterCriticalSection();
+    k |= sKeysTapped;
+    sKeysTapped = 0;
+    leaveCriticalSection(irq);
 #ifdef DSI_AUTOKEYS
     k |= autokeys();
 #endif
@@ -218,6 +232,7 @@ u32 gVromMapCount = 0;
 static volatile u32 sVBlanks;
 static void on_vblank(void) {
     sVBlanks++;
+    keys_scan();
 }
 /* 32-bit cycle counter: timer 2 at the bus clock (33.5 MHz) cascading into timer 3 */
 static uint32_t prof_clock(void) {
