@@ -73,7 +73,8 @@ NDS_CFLAGS  += -DOBJ_ROOM
 endif
 $(BUILD)/glue/dsi/src/game/dsi_gfx.o: GAME_CFLAGS += -DOBJ_CACHE
 endif
-# DSI_KEYS: scripted input for unattended tests, "frame:keys:frames;..." (keys: A B S=start Z R X Y E=select U D L G=right)
+# DSI_KEYS: scripted input for unattended tests, "at:keys:len;..." in VBlanks since boot, "@at:keys:len;..." in game
+# frames (keys: A B S=start Z R X Y E=select U D L G=right)
 ifneq ($(DSI_KEYS),)
 NDS_CFLAGS += -DDSI_AUTOKEYS='"$(DSI_KEYS)"'
 endif
