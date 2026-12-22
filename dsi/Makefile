@@ -235,6 +235,11 @@ $(NITRO)/oot/oot_dsi.snd: $(SND) $(AUDIO_STAMP)
 	@mkdir -p $(dir $@)
 	ln -f $< $@
 
+# overlays' initial .data, read back when the game loads one again (dsi/src/dsi_ovl.c)
+$(NITRO)/oot/ovl_statics.bin: $(TARGET).elf $(ROOT)/tools/mkovlstatics.py
+	@mkdir -p $(dir $@)
+	python3 $(ROOT)/tools/mkovlstatics.py $< $(BUILD)/oot.map $(GAME)/port/rom_symbols.ld $@
+
 # ARM7: calico's default without maxmod, plus the DSi sound output setup (dsi/arm7/main.c)
 ARM7_ELF := $(BUILD)/arm7.elf
 $(BUILD)/arm7.o: $(ROOT)/dsi/arm7/main.c
@@ -251,7 +256,7 @@ $(ARM7_ELF): $(ARM7_OBJS)
 ICON := $(ROOT)/dsi/icon.bmp
 $(ICON): $(GAME)/port/icon.png $(ROOT)/tools/mkicon.py
 	python3 -I $(ROOT)/tools/mkicon.py $< $@
-$(TARGET).nds: $(TARGET).elf $(ARM7_ELF) $(NITRO)/oot/oot_dsi.vrom $(ICON) \
+$(TARGET).nds: $(TARGET).elf $(ARM7_ELF) $(NITRO)/oot/oot_dsi.vrom $(NITRO)/oot/ovl_statics.bin $(ICON) \
   $(if $(filter 1,$(AUDIO_HW)),$(NITRO)/oot/oot_dsi.snd)
 	$(if $(filter 1,$(AUDIO_HW)),,@rm -f $(NITRO)/oot/oot_dsi.snd)
 	ndstool -c $@ -9 $< -7 $(ARM7_ELF) -d $(NITRO) -b $(ICON) "Ocarina of Time;DSi port;rddtz"
