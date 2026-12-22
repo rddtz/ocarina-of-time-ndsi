@@ -9,7 +9,8 @@ enum { GE_CULL_NONE = 0, GE_CULL_FRONT = 1, GE_CULL_BACK = 2 };
  * GAME: as the game's matrices project them. DECAL: pulled toward the camera (same screen position).
  * FLAT: every vertex at W = d, a draw-order layer (texture mapping turns affine).
  * FAR: the triangle scaled so its farthest vertex sits at W = d (perspective kept). */
-enum { GE_DEPTH_GAME = 0, GE_DEPTH_DECAL, GE_DEPTH_FLAT, GE_DEPTH_FAR };
+enum { GE_DEPTH_GAME = 0, GE_DEPTH_DECAL, GE_DEPTH_FLAT, GE_DEPTH_FAR,
+       GE_DEPTH_SKY }; /* SKY: d = ge_nds_sky_scale's (SKY_DIRECT) */
 
 /* Final vertex handed to a backend: model-space s16 position, texture
  * coordinates as in the N64 vertex, color after lighting. Word aligned, (x, y), (s, t) and (r, g, b, a) each one

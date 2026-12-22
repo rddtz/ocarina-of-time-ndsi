@@ -27,7 +27,13 @@
 #endif
 
 /* rsp_decode.c */
+/* FAR layers: clip W of the first, step, count (rsp_setup.c) */
+#define DEPTH_FAR_TOP 0xFF0000
+#define DEPTH_FAR_STEP 0x2000
+#define DEPTH_FAR_LAYERS 256
 int32_t rsp_next_layer(RspState *st); /* depth of the next no-z layer (rects, 2D) */
+int32_t rsp_noz_depth(RspState *st, int *mode);
+void rsp_sky_end(RspState *st);
 void rsp_bind_tile(RspState *st, int tile, int want);
 /* rsp_rect.c: G_FILLRECT (tile < 0), G_TEXRECT, G_TEXRECTFLIP */
 void rsp_draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip, uint32_t h1, uint32_t h2);

@@ -230,38 +230,6 @@ static void flush_poly(RspState *st, int alpha31, int fog) {
     }
 }
 
-/* Depth for polygons drawn without the z-buffer (the N64 paints them in order). The DS can only order by depth,
- * and always draws translucent polygons after opaque ones, so each no-z triangle or rectangle gets a layer
- * nearer than the previous one: drawing order becomes depth order. Depth is clip W in 20.12 (W-buffer,
- * ge_backend.h). With MTX_GE_CLIP_SHIFT 4 the world spans W 0.625 (zNear 10) to 800 (zFar 12800):
- * - before any z-buffered triangle this frame (skybox, backgrounds): FAR layers from W 4080 down, each
- *   triangle scaled so its farthest vertex sits on the layer; the visible sky stays above W 800;
- * - after it (HUD, text, logos, overlays): FLAT layers from W 0.5 down to 0.125, below the near plane
- *   (W >= 512 / 4096 keeps the screen position exact to a quarter pixel);
- * - a 2D screen (menus: the last frame had no z-buffered geometry): FLAT layers over the whole range. */
-#define DEPTH_FAR_TOP 0xFF0000
-#define DEPTH_FAR_STEP 0x2000
-#define DEPTH_FAR_LAYERS 256
-#define DEPTH_OVL_TOP 0x800
-#define DEPTH_OVL_MIN 0x200
-#define DEPTH_2D_TOP 0xFFF000
-#define DEPTH_2D_STEP 0x200 /* W >= 2^20 keeps 16 bits: steps of 256 */
-#define DEPTH_2D_LAYERS 0x7F00
-int32_t rsp_next_layer(RspState *st) {
-    if (!st->zseen || st->in_sky) {
-        int k = st->sky_layer;
-        if (st->zseen_prev || st->zseen) { /* zseen: a skybox after the world (flush_depth) */
-            if (k < DEPTH_FAR_LAYERS - 1) st->sky_layer++;
-            return DEPTH_FAR_TOP - k * DEPTH_FAR_STEP;
-        }
-        if (k < DEPTH_2D_LAYERS - 1) st->sky_layer++;
-        return DEPTH_2D_TOP - k * DEPTH_2D_STEP;
-    }
-    int32_t d = DEPTH_OVL_TOP - st->ovl_layer;
-    if (d > DEPTH_OVL_MIN) st->ovl_layer++;
-    return d;
-}
-
 /* N64 decals (ZMODE_DEC: shadows, ground and wall marks) pass the z test when coplanar with what is under them;
  * the DS test is "less" (and "equal" needs nearly the same depth, which differently tessellated polygons do not
  * have): the backend pulls them toward the camera (GE_DEPTH_DECAL). */
@@ -271,11 +239,7 @@ static void flush_depth(RspState *st) {
     int mode = GE_DEPTH_GAME;
     int32_t d = 0;
     if (noz) {
-        /* a skybox is behind the world also when drawn after it: the pre-rendered rooms' skyboxes (houses, shops
-         * in cutscenes) come after the room geometry (z_play.c), which only fills the N64 z-buffer. On a 2D
-         * screen (file select) it stays on the 2D layers, under the menus drawn after it. */
-        mode = (st->in_sky && st->zseen) || (st->zseen_prev && !st->zseen) ? GE_DEPTH_FAR : GE_DEPTH_FLAT;
-        d = rsp_next_layer(st);
+        d = rsp_noz_depth(st, &mode);
     } else {
         st->zseen = 1;
         if (st->tcache && (st->other_l & ZMODE_DEC) == ZMODE_DEC) {
@@ -1109,7 +1073,7 @@ RSP_COLD static const Gfx *branch_z(RspState *st, const Gfx *pc, uint32_t w0, ui
 int rsp_run(RspState *st, const Gfx *dl) {
     st->zseen_prev = st->zseen; /* one run per frame */
     st->bg_prev = st->bg_now, st->bg_now = 0, st->in_room = 0, st->in_sky = 0, st->room_seen = 0;
-    st->zseen = 0, st->sky_layer = 0, st->ovl_layer = 0;
+    st->zseen = 0, st->sky_layer = 0, st->ovl_layer = 0, st->sky_top = 0;
     st->fog_sent = 0;
     memset(st->lookat, 0, sizeof st->lookat); /* the LookAt does not carry over to the next frame (gfx_pc.c) */
     st->pend_n = 0;
@@ -1310,7 +1274,8 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
 #endif
                 if ((w1 & 0xFFFFFFFEu) == 0x3D5E5200u) st->in_room = !(w1 & 1), st->room_seen |= st->in_room;
                 if ((w1 & 0xFFFFFF00u) == 0x3D5E3D00u) {
-                    st->in_sky = (w1 & 0xFF) == 1 || (w1 & 0xFF) == 2;
+                    st->in_sky = (w1 & 0xFF) <= 2 ? (uint8_t)w1 : 0;
+                    rsp_sky_end(st);
                     /* a pre-rendered room's skybox paints over the room geometry, like a background image */
                     if ((w1 & 0xFF) == 2 && st->room_seen) st->bg_now = 1;
                 }

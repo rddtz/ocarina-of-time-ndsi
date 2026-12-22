@@ -238,7 +238,7 @@ static uint32_t canon(const RspState *st, uint32_t *out, uint32_t mask) {
     if (st->model_top + 1 < RSP_MTX_DEPTH)
         memset(k + offsetof(RspState, model) + sizeof(st->model[0]) * (st->model_top + 1) - KEY_START, 0,
                sizeof(st->model[0]) * (RSP_MTX_DEPTH - 1 - st->model_top));
-    CLR(zseen_prev), CLR(sky_layer), CLR(ovl_layer), CLR(rdp.tlut_gen);
+    CLR(zseen_prev), CLR(sky_layer), CLR(sky_top), CLR(ovl_layer), CLR(rdp.tlut_gen);
     CLR(lights), CLR(light_coeff), CLR(lights_dirty); /* lit colors are redone at replay */
     CLR(shade_stamp), CLR(prog), CLR(prog_stamp), CLR(prog_combine), CLR(prog_prim), CLR(prog_env);
     CLR(prog_lod), CLR(prog_two), CLR(prog_valid), CLR(tcache);
@@ -823,7 +823,7 @@ static int replay(RspState *st, GeoBlock *b, const Gfx **pc, const Gfx **stack, 
         RspCounters cnt;
         memcpy(proj, st->proj, sizeof proj);
         memcpy(&cnt, &st->cnt, sizeof cnt);
-        int zseen_prev = st->zseen_prev, sky = st->sky_layer, ovl = st->ovl_layer;
+        int zseen_prev = st->zseen_prev, sky = st->sky_layer, ovl = st->ovl_layer, top = st->sky_top;
         int fog_sent = st->fog_sent;
         uint8_t fog_color[4];
         memcpy(fog_color, st->fog_color, 4);
@@ -855,7 +855,7 @@ static int replay(RspState *st, GeoBlock *b, const Gfx **pc, const Gfx **stack, 
         memcpy(st->lookat, lookat, sizeof lookat);
         memcpy(st->proj, proj, sizeof proj);
         memcpy(&st->cnt, &cnt, sizeof cnt);
-        st->zseen_prev = zseen_prev, st->sky_layer = sky, st->ovl_layer = ovl;
+        st->zseen_prev = zseen_prev, st->sky_layer = sky, st->ovl_layer = ovl, st->sky_top = top;
         st->fog_sent = fog_sent;
         memcpy(st->fog_color, fog_color, 4);
         st->fog_fm = fm, st->fog_fo = fo;

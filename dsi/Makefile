@@ -61,6 +61,11 @@ ifeq ($(AUDIO_HW),1)
 GAME_CFLAGS += -DAUDIO_HW
 NDS_CFLAGS  += -DAUDIO_HW
 endif
+# SKY_DIRECT=1 (default): the sky cube goes to the GE through one scaled matrix instead of CPU-clipped layers
+SKY_DIRECT ?= 1
+ifeq ($(SKY_DIRECT),1)
+NDS_CFLAGS  += -DSKY_DIRECT
+endif
 # OBJ_CACHE=1 (default, needs GEO_CACHE): actors' display lists kept as GE commands too, lit by the GE's lights
 # (renderer/src/obj_cache.c); OBJ_CACHE=0 turns it off. NDS_EXTRA=-DOBJ_NO_GE_LIGHT: their colors made by the CPU
 OBJ_CACHE ?= $(GEO_CACHE)

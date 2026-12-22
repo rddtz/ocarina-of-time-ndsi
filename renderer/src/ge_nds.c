@@ -234,6 +234,7 @@ static void load4x4(const int32_t m[16]) {
  * truncated), for cpu_clip */
 static int32_t sMv[16], sProj[16], sClipM[16];
 static int sClipDirty = 1;
+static int sSkyOn; /* the sky's matrices are loaded over the game's (sky_begin) */
 
 static void clip_update(void) {
     for (int i = 0; i < 4; i++)
@@ -446,6 +447,68 @@ int ge_nds_vblank_work(void) {
     return 1;
 }
 
+/* The sky (GE_DEPTH_SKY): a cube of +-64 units around the eye, drawn without the z-buffer. Scaling clip X, Y and W
+ * together keeps the picture and moves the depth, so one projection matrix (modelview * projection * scale, Z 0)
+ * puts the whole cube behind the world (W under 800) and the GE clips and textures it: no layers, no CPU clipping.
+ * The corners go to W 4080; what the view shows of the cube is at W 1440 or more. */
+#define SKY_R 64
+#define SKY_W_MAX 0xFF0000
+#define SKY_VTX_SHIFT 3 /* vertices sent times 8: the matrix has to fit 32 bits */
+/* the scale in 24.8 for the matrices as loaded; 0: a view too wide or too narrow, or a cube not around the eye */
+GE_COLD int32_t ge_nds_sky_scale(void) {
+    static int32_t sScale;
+    static int32_t sFor[16];
+    if (ge_portal_rec) return 0;
+    if (sSkyOn) return sScale;
+    if (sClipDirty) clip_update();
+    if (!memcmp(sFor, sClipM, sizeof sFor)) return sScale;
+    memcpy(sFor, sClipM, sizeof sFor);
+    sScale = 0;
+    float g[4], o[4];
+    for (int j = 0; j < 4; j++) {
+        float a = sClipM[j], b = sClipM[4 + j], c = sClipM[8 + j];
+        g[j] = __builtin_sqrtf(a * a + b * b + c * c) * (SKY_R / 4096.0f);
+        o[j] = __builtin_fabsf((float)sClipM[12 + j]);
+    }
+    if (g[3] <= 0 || g[0] <= 0 || g[1] <= 0) return 0;
+    if (o[0] > g[3] / 32 || o[1] > g[3] / 32 || o[3] > g[3] / 32) return 0;
+    float tx = g[3] / g[0], ty = g[3] / g[1];
+    if (tx * tx + ty * ty > 1.4f) return 0; /* the screen's corner ray within 50 degrees of the view axis */
+    float k = SKY_W_MAX / (g[3] * 1.7321f);
+    for (int j = 0; j < 4; j++)
+        if (j != 2 && g[j] * k * (4096.0f / SKY_R / (1 << SKY_VTX_SHIFT)) > 2.0e9f) return 0;
+    return sScale = (int32_t)(k * 256.0f);
+}
+
+GE_COLD static void sky_begin(int32_t k) {
+    int32_t m[16];
+    for (int i = 0; i < 16; i++)
+        m[i] = (i & 3) == 2 ? 0 : (int32_t)(((int64_t)sClipM[i] * k) >> (i < 12 ? 8 + SKY_VTX_SHIFT : 8));
+    ge_gx1(GX_MTX_MODE, GL_PROJECTION);
+    gx0(GX_MTX_PUSH);
+    gx_mtx4x4(m);
+    ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
+    gx0(GX_MTX_PUSH);
+    gx0(GX_MTX_IDENTITY);
+    sSkyOn = 1;
+}
+
+GE_COLD void ge_nds_sky_end(void) {
+    if (!sSkyOn) return;
+    sSkyOn = 0;
+    ge_gx1(GX_MTX_POP, 1);
+    ge_gx1(GX_MTX_MODE, GL_PROJECTION);
+    ge_gx1(GX_MTX_POP, 1);
+    ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
+}
+
+GE_COLD static void sky_triangle(const GeVtx *const v[3], int32_t k) {
+    if (!sSkyOn) sky_begin(k);
+    for (int i = 0; i < 3; i++)
+        gx_vertex(v[i]->r, v[i]->g, v[i]->b, v[i]->s, v[i]->t, (int16_t)(v[i]->x * (1 << SKY_VTX_SHIFT)),
+                  (int16_t)(v[i]->y * (1 << SKY_VTX_SHIFT)), (int16_t)(v[i]->z * (1 << SKY_VTX_SHIFT)));
+}
+
 GE_COLD static void set_viewport(void *ctx, int x, int y, int w, int h) {
     (void)ctx;
     if (w <= 0 || h <= 0) return;
@@ -456,6 +519,7 @@ GE_COLD static void set_viewport(void *ctx, int x, int y, int w, int h) {
 
 static void load_projection(void *ctx, const int32_t m[16]) {
     (void)ctx;
+    if (sSkyOn) ge_nds_sky_end();
     ge_gx1(GX_MTX_MODE, GL_PROJECTION);
     load4x4(m);
     ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
@@ -465,6 +529,7 @@ static void load_projection(void *ctx, const int32_t m[16]) {
 
 static void load_modelview(void *ctx, const int32_t m[16]) {
     (void)ctx;
+    if (sSkyOn) ge_nds_sky_end();
     ge_gx1(GX_MTX_MODE, GL_MODELVIEW);
     load4x4(m);
     for (int i = 0; i < 16; i++) sMv[i] = m[i];
@@ -505,6 +570,7 @@ static int32_t sDepth;
 static void set_depth(void *ctx, int mode, int32_t d) {
     (void)ctx;
     int flat = mode == GE_DEPTH_FLAT, was = sDepthMode == GE_DEPTH_FLAT;
+    if (sSkyOn && mode != GE_DEPTH_SKY) ge_nds_sky_end();
     sDepthMode = mode;
     sDepth = d;
     if (flat != was) { /* the polygon ID range changes (poly_fmt) */
@@ -649,7 +715,8 @@ __attribute__((noinline)) static void triangle_other(const GeVtx *a, const GeVtx
     }
     if (sDepthMode != GE_DEPTH_DECAL) {
         const GeVtx *v[3] = {a, b, c};
-        ge_layer_triangle(v, sDepth);
+        if (sDepthMode == GE_DEPTH_SKY) sky_triangle(v, sDepth);
+        else ge_layer_triangle(v, sDepth);
         return;
     }
     decal_triangle(a, b, c);

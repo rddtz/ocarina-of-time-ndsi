@@ -83,6 +83,7 @@ typedef struct {
     int depth_mode_sent;         /* GE_DEPTH_* and layer last given to set_depth (flush_depth) */
     int32_t depth_sent;
     int zseen, zseen_prev, sky_layer, ovl_layer; /* no-z depth layers this frame */
+    int32_t sky_top; /* W of the first FAR layer; lower once the sky went through the GE (SKY_DIRECT) */
     RspLights lights;
     int32_t light_coeff[RSP_LIGHTS_MAX][3]; /* Q12 light dirs in model space */
     int lights_dirty;
