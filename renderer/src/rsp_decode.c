@@ -30,7 +30,10 @@ static int rsp_run_inner(RspState *st, const Gfx *dl);
 
 /* DSi game build: segment addresses carry 0xF in the top nibble (tools/mkvrom.py); RAM pointers
  * (0x02xxxxxx, ITCM 0x01FF8000) are used as they are. Untagged 0x0Yxxxxxx is still a segment
- * address, as in hand-built display lists. Mirrors game/port/include/segmented_address.h. */
+ * address, as in hand-built display lists. Mirrors game/port/include/segmented_address.h.
+ * Seven rooms of Jabu-Jabu name the N64 code's gIdentityMtx (n64_gIdentityMtx: its N64 address, tools/mksyms.py);
+ * other N64 RAM addresses have nothing behind them here. */
+extern char n64_gIdentityMtx[] __attribute__((weak)), gIdentityMtx[] __attribute__((weak));
 void *rsp_resolve_dsi(uint32_t w1, const uintptr_t seg[16]) {
     int is_ram = w1 >= 0x01FF8000u && w1 < 0x03000000u;
     if (w1 >= 0xF0000000u || (w1 >= 0x01000000u && w1 < 0x10000000u && !is_ram)) {
@@ -38,7 +41,10 @@ void *rsp_resolve_dsi(uint32_t w1, const uintptr_t seg[16]) {
         if (base == 0) return NULL;
         return (void *)(base + (w1 & 0x00FFFFFFu));
     }
-    if (w1 >= 0x80000000u) return (void *)(uintptr_t)(w1 & 0x1FFFFFFFu);
+    if (w1 >= 0x80000000u) {
+        if (w1 < 0x81FF8000u) return w1 == (uintptr_t)n64_gIdentityMtx ? gIdentityMtx : NULL;
+        return (void *)(uintptr_t)(w1 & 0x1FFFFFFFu);
+    }
     return w1 ? (void *)(uintptr_t)w1 : NULL;
 }
 
