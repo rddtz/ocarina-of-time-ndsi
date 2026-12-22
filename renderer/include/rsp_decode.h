@@ -140,6 +140,9 @@ typedef struct {
     int8_t geo_d0;               /* recording: the depth the block began at */
     uint8_t geo_resume;          /* triangles were drawn live: the next state command may start a block */
     uint32_t geo_static;         /* bit d: the display list at depth d is in static memory */
+    /* object cache (obj_cache.c) */
+    uint8_t obj_on;
+    uint32_t vtx_lost[2];        /* vertex slots a replayed block loaded: not in vtx[] (obj_lost) */
 } RspState;
 
 void rsp_init(RspState *st, const GeBackend *be, RspResolve resolve);
@@ -147,6 +150,8 @@ int rsp_run(RspState *st, const Gfx *dl);
 void rsp_set_tex_cache(RspState *st, struct TexCache *c);
 void *rsp_resolve_simple(uint32_t w1, const uintptr_t seg[16]);
 void *rsp_resolve_dsi(uint32_t w1, const uintptr_t seg[16]);
+/* rsp_decode.c: a G_VTX from a resolved address */
+void rsp_load_vertices_at(RspState *st, uint32_t w0, const Vtx *src);
 /* rsp_portal.c */
 void rsp_portal_cimg(RspState *st, uint32_t w0, uint32_t w1);
 int rsp_portal_hit(const RspState *st);

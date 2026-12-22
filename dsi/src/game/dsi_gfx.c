@@ -308,6 +308,14 @@ void PortGfx_RunTask(OSTask *task) {
               PortDbgX("GEO recorded/aborted", geo_stats[2] << 16 | geo_stats[3]); PortDbgX("GEO relit per f", geo_stats[7] / 60); geo_stats[7] = 0;
               PortDbgX("GEO drops/texfail", geo_stats[8] << 16 | geo_stats[9]); PortDbgX("GEO recs/tiny", geo_stats[4] << 16 | geo_stats[5]); }
 #endif
+#ifdef OBJ_CACHE
+            { extern unsigned obj_stats[12];
+              PortDbgX("OBJ blocks/tris per f", (obj_stats[0] / 60) << 16 | obj_stats[1] / 60);
+              PortDbgX("OBJ kept/not", obj_stats[2] << 16 | obj_stats[3]); PortDbgX("OBJ drops/texfail", obj_stats[4] << 16 | obj_stats[5]);
+              PortDbgX("OBJ lost/cpulit per f", (obj_stats[6] / 60) << 16 | obj_stats[7] / 60);
+              PortDbgX("OBJ amb/lights per f", (obj_stats[8] / 60) << 16 | obj_stats[9] / 60); PortDbgX("OBJ barriers", obj_stats[10]);
+              obj_stats[0] = obj_stats[1] = obj_stats[6] = obj_stats[7] = obj_stats[8] = obj_stats[9] = 0; }
+#endif
 #ifdef RSP_GBI_AUDIT
             { /* display-list commands the decoder ignores or only partly supports, since boot (rsp_decode.c) */
               extern unsigned rsp_aud[], rsp_aud_op[256], rsp_aud_scissor[2], rsp_aud_last[8];

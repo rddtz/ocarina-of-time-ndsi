@@ -61,6 +61,18 @@ ifeq ($(AUDIO_HW),1)
 GAME_CFLAGS += -DAUDIO_HW
 NDS_CFLAGS  += -DAUDIO_HW
 endif
+# OBJ_CACHE=1 (default, needs GEO_CACHE): actors' display lists kept as GE commands too, lit by the GE's lights
+# (renderer/src/obj_cache.c); OBJ_CACHE=0 turns it off. NDS_EXTRA=-DOBJ_NO_GE_LIGHT: their colors made by the CPU
+OBJ_CACHE ?= $(GEO_CACHE)
+# OBJ_ROOM=1 (default): rooms use these blocks as well, instead of geo_cache.c's own
+OBJ_ROOM ?= 1
+ifeq ($(OBJ_CACHE),1)
+NDS_CFLAGS  += -DOBJ_CACHE
+ifeq ($(OBJ_ROOM),1)
+NDS_CFLAGS  += -DOBJ_ROOM
+endif
+$(BUILD)/glue/dsi/src/game/dsi_gfx.o: GAME_CFLAGS += -DOBJ_CACHE
+endif
 # DSI_KEYS: scripted input for unattended tests, "frame:keys:frames;..." (keys: A B S=start Z R X Y E=select U D L G=right)
 ifneq ($(DSI_KEYS),)
 NDS_CFLAGS += -DDSI_AUTOKEYS='"$(DSI_KEYS)"'

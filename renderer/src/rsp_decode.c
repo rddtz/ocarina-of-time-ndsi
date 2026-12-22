@@ -114,7 +114,17 @@ static void load_vertices(RspState *st, uint32_t w0, uint32_t w1) {
         return;
     }
     const Vtx *src = resolve(st, w1);
-    if (!src) return;
+    if (src) rsp_load_vertices_at(st, w0, src);
+}
+
+void rsp_load_vertices_at(RspState *st, uint32_t w0, const Vtx *src) {
+    uint32_t n = (w0 >> 12) & 0xFF, end = (w0 >> 1) & 0x7F;
+#ifdef OBJ_CACHE
+    if (st->vtx_lost[0] | st->vtx_lost[1]) {
+        uint64_t m = (n >= 64 ? ~0ull : (1ull << n) - 1) << (end - n);
+        st->vtx_lost[0] &= ~(uint32_t)m, st->vtx_lost[1] &= ~(uint32_t)(m >> 32);
+    }
+#endif
     /* the slots of the last load: a modelview change right after it makes them a seam (rsp_rebase.c) */
     st->pend_lo = (uint8_t)(end - n), st->pend_n = (uint8_t)n;
     int lighting = (st->geometry_mode & G_LIGHTING) != 0;
@@ -262,7 +272,12 @@ static void flush_depth(RspState *st) {
         d = rsp_next_layer(st);
     } else {
         st->zseen = 1;
-        if (st->tcache && (st->other_l & ZMODE_DEC) == ZMODE_DEC) mode = GE_DEPTH_DECAL;
+        if (st->tcache && (st->other_l & ZMODE_DEC) == ZMODE_DEC) {
+            mode = GE_DEPTH_DECAL;
+#ifdef OBJ_CACHE
+            if (!st->geo_resume) st->geo_resume = 2; /* a block may start after the decal */
+#endif
+        }
     }
 #ifdef RSP_SEG6_ONTOP /* debug: segment 6 geometry drawn as an overlay layer (on top of everything) */
     { extern int rsp_seg6_now; if (rsp_seg6_now) mode = GE_DEPTH_FLAT, d = 0x800; }
@@ -651,6 +666,10 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         AUD(TRI_OOB);
         return;
     }
+#ifdef OBJ_CACHE
+    if ((st->vtx_lost[a >> 5] >> (a & 31) | st->vtx_lost[b >> 5] >> (b & 31) | st->vtx_lost[c >> 5] >> (c & 31)) & 1)
+        obj_lost(st);
+#endif
     /* no command but vertex loads and triangles since a z-buffered single-pass triangle (translucent: of the same
      * polygon alpha): the checks and flushes below would give the same answers and send nothing */
     if (TRI_FAST && st->tri_fast) {
@@ -1024,6 +1043,10 @@ static int cull_dl(RspState *st, uint32_t w0, uint32_t w1) {
         return 0;
     }
     flush_model(st);
+#ifdef OBJ_CACHE
+    for (uint32_t i = a; i <= b; i++)
+        if (st->vtx_lost[i >> 5] >> (i & 31) & 1) obj_lost(st);
+#endif
     int all = 31;
     for (uint32_t i = a; i <= b && all; i++) {
         int32_t c[4];
@@ -1046,6 +1069,9 @@ RSP_COLD static const Gfx *branch_z(RspState *st, const Gfx *pc, uint32_t w0, ui
         return pc;
     }
     flush_model(st);
+#ifdef OBJ_CACHE
+    if (st->vtx_lost[i >> 5] >> (i & 31) & 1) obj_lost(st);
+#endif
     int32_t c[4];
     ge_cpu_clip(&st->vtx[i].v, c);
     if ((int64_t)c[2] > (int64_t)(int32_t)w1 * (1 << (12 - MTX_GE_CLIP_SHIFT))) {
@@ -1067,6 +1093,9 @@ int rsp_run(RspState *st, const Gfx *dl) {
     st->portal_addr = 0, st->portal_rec = 0;
     st->tri_fast = 0;
     st->geo_dyn = -1, st->geo_static = 0;
+#ifdef OBJ_CACHE
+    obj_lost_clear();
+#endif
     AUD(FRAMES);
     PROF_BEGIN();
     int r = rsp_run_inner(st, dl);
@@ -1103,7 +1132,7 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
         switch (op) {
             case G_VTX: {
 #ifdef GEO_CACHE
-                if (st->geo_rec) geo_rec_vtx(w0);
+                if (st->geo_rec) geo_rec_vtx(w0, w1);
 #endif
 #ifdef RSP_SEG6_COUNT /* debug: vertex loads from segment 6 (actor objects) this frame */
                 { extern unsigned rsp_seg6_vtx, rsp_seg6_tris_frame; extern int rsp_seg6_now;
@@ -1120,6 +1149,9 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
 #endif
                 PROF_BEGIN_F();
                 tri_word(st, w0);
+#ifdef OBJ_CACHE
+                if (st->geo_rec) geo_rec_tri_done(st, pc, stack, depth);
+#endif
                 PROF_END_F(st, PROF_TRI);
                 break;
             }
@@ -1131,6 +1163,9 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
                 PROF_BEGIN_F();
                 tri_word(st, w0);
                 tri_word(st, w1);
+#ifdef OBJ_CACHE
+                if (st->geo_rec) geo_rec_tri_done(st, pc, stack, depth);
+#endif
                 PROF_END_F(st, PROF_TRI);
                 break;
             }
@@ -1140,7 +1175,7 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
             case G_MTX: {
 #ifdef GEO_CACHE
                 /* a projection, or a seam over vertices loaded before the block */
-                if (st->geo_rec) geo_rec_abort(); /* lit colors are redone with the block's one matrix */
+                if (st->geo_rec) geo_rec_mtx(w0, w1);
 #endif
                 PROF_BEGIN();
                 if (OPCODE(pc[-2].words.w0) != G_VTX) st->pend_n = 0; /* a seam: G_VTX, then G_MTX */
@@ -1149,9 +1184,15 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
                 break;
             }
             case G_POPMTX:
+#ifdef GEO_CACHE
+                if (st->geo_rec) geo_rec_pop();
+#endif
                 pop_matrix(st, w1);
                 break;
             case G_GEOMETRYMODE:
+#ifdef GEO_CACHE
+                if (st->geo_rec) geo_rec_gm(w0, w1);
+#endif
                 st->geometry_mode = (st->geometry_mode & (w0 | 0xFF000000u)) | w1;
                 break;
             case G_MOVEMEM:
@@ -1159,8 +1200,12 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
                 break;
             case G_DL: {
 #ifdef GEO_CACHE
+#ifdef OBJ_CACHE
+                int stat = st->in_room ? GEO_STATIC(w1) : OBJ_STATIC(w1);
+#else
                 int stat = GEO_STATIC(w1);
-                if (st->geo_rec && !stat) geo_end(st, pc - 1, stack, depth); /* per-frame list: a barrier */
+#endif
+                if (st->geo_rec && !stat) geo_rec_dyn(st, w0, w1, pc - 1, stack, depth); /* per-frame list: a barrier */
 #endif
                 const Gfx *target = resolve(st, w1);
                 if (!target) break;
@@ -1176,13 +1221,19 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
                 }
                 pc = target;
 #ifdef GEO_CACHE
+#ifdef OBJ_CACHE
+                {
+#else
                 if (st->in_room) {
+#endif
                     if (stat) {
                         st->geo_static |= 1u << depth;
                         if (!st->geo_rec) pc = geo_start(st, pc, stack, &depth);
                     } else {
                         st->geo_static &= ~(1u << depth);
-                        if (st->geo_dyn < 0 && ((w0 >> 16) & 0xFF) == G_DL_PUSH) st->geo_dyn = (int8_t)(depth - 1);
+                        if (st->geo_dyn < 0 && ((w0 >> 16) & 0xFF) == G_DL_PUSH &&
+                            (st->geo_static >> (depth - 1) & 1))
+                            st->geo_dyn = (int8_t)(depth - 1);
                     }
                 }
 #endif
@@ -1262,7 +1313,10 @@ static int rsp_run_inner(RspState *st, const Gfx *dl) {
 #ifdef GEO_CACHE
                 if (depth == st->geo_dyn) {
                     st->geo_dyn = -1;
-                    if (st->in_room) pc = geo_start(st, pc, stack, &depth);
+#ifndef OBJ_CACHE
+                    if (st->in_room)
+#endif
+                        pc = geo_start(st, pc, stack, &depth);
                 }
 #endif
                 break;

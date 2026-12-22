@@ -135,17 +135,28 @@ static void tmpl_init(void);
 void geo_init(RspState *st) {
     sSt = st;
     sReal = st->be;
+#if defined(OBJ_CACHE) && defined(OBJ_ROOM)
+    obj_init(st, sReal); /* the room too */
+    st->geo_on = 1;
+    return;
+#endif
     sArena = malloc(GEO_ARENA_BYTES);
     if (!sArena) return;
     sEnd = sArena + GEO_ARENA_BYTES;
     drop_all();
     tmpl_init();
     st->geo_on = 1;
+#ifdef OBJ_CACHE
+    obj_init(st, sReal);
+#endif
 }
 
 /* the game rewrote [start, start + size) (a DMA): blocks reading it are dropped */
 void geo_invalidate_range(const void *start, uint32_t size) {
     uintptr_t lo = (uintptr_t)start, hi = lo + size;
+#ifdef OBJ_CACHE
+    obj_invalidate_range(lo, hi);
+#endif
     for (int i = 0; i < sRangesN; i++)
         if (lo < sRanges[i].hi && sRanges[i].lo < hi) {
             drop_all();
@@ -341,6 +352,12 @@ static void rec_stop(void) {
 
 /* the commands recorded so far go to the GE now; the rest of the block runs as usual */
 void geo_rec_abort(void) {
+#ifdef OBJ_CACHE
+    if (sSt->geo_rec == 2) {
+        obj_rec_abort();
+        return;
+    }
+#endif
     if (!sRec) return;
     GeoBlock *b = sRec;
     uint32_t n = (uint32_t)(ge_rec_ptr - b->words);
@@ -395,13 +412,55 @@ void ge_rec_mtx(const int32_t m[16]) {
 }
 
 /* recording: a vertex load, triangles, a matrix, an address */
-void geo_rec_vtx(uint32_t w0) {
+void geo_rec_vtx(uint32_t w0, uint32_t w1) {
+#ifdef OBJ_CACHE
+    if (sSt->geo_rec == 2) {
+        obj_rec_vtx(sSt, w0, w1);
+        return;
+    }
+#endif
+    (void)w1;
     uint32_t n = (w0 >> 12) & 0xFF, end = (w0 >> 1) & 0x7F;
     if (n > end || end > RSP_VTX_MAX) return;
     uint64_t m = n >= 64 ? ~0ull : ((1ull << n) - 1);
     sRecVtx |= m << (end - n);
     if (sSt->geometry_mode & G_LIGHTING) sRecLitVtx |= m << (end - n);
     else sRecLitVtx &= ~(m << (end - n));
+}
+
+void geo_rec_mtx(uint32_t w0, uint32_t w1) {
+#ifdef OBJ_CACHE
+    if (sSt->geo_rec == 2) {
+        obj_rec_mtx(sSt, w0, w1);
+        return;
+    }
+#endif
+    (void)w0, (void)w1;
+    geo_rec_abort(); /* lit colors are redone with the block's one matrix */
+}
+
+void geo_rec_pop(void) {
+    if (sSt->geo_rec == 2) geo_rec_abort();
+}
+
+void geo_rec_gm(uint32_t w0, uint32_t w1) {
+#ifdef OBJ_CACHE
+    if (sSt->geo_rec == 2) {
+        obj_rec_gm(w0, w1);
+        return;
+    }
+#endif
+    (void)w0, (void)w1;
+}
+
+void geo_rec_tri_done(RspState *st, const Gfx *pc, const Gfx **stack, int depth) {
+#ifdef OBJ_CACHE
+    if (sSt->geo_rec == 2) {
+        obj_rec_tri_done(st, pc, stack, depth);
+        return;
+    }
+#endif
+    (void)st, (void)pc, (void)stack, (void)depth;
 }
 
 static int loaded(uint32_t i) {
@@ -411,6 +470,12 @@ static int loaded(uint32_t i) {
 
 /* recording, before the first triangle: what an RDP command writes or reads of the state groups */
 void geo_rec_rdp(uint32_t op, uint32_t w0, uint32_t w1) {
+#ifdef OBJ_CACHE
+    if (sSt->geo_rec == 2) {
+        obj_rec_rdp(sSt, op, w0, w1);
+        return;
+    }
+#endif
     if (sRecDrawn) return;
     (void)w0;
 #define WR(g) (sRecW |= (g) & ~sRecR)
@@ -440,6 +505,12 @@ void geo_rec_rdp(uint32_t op, uint32_t w0, uint32_t w1) {
 /* triangles that depend on the camera (decals, no-z layers) end the block: they are drawn live, and the next
  * state command may start another block (geo_resume). w1 bit 31: two triangles. */
 void geo_rec_tri(RspState *st, uint32_t w0, uint32_t w1, const Gfx *at, const Gfx **stack, int depth) {
+#ifdef OBJ_CACHE
+    if (sSt->geo_rec == 2) {
+        obj_rec_tri(st, w0, w1, at, stack, depth);
+        return;
+    }
+#endif
     uint32_t l = st->other_l;
     sRecDrawn = 1; /* a draw reads everything */
     if (st->geometry_mode & G_TEXTURE_GEN) { /* follows the camera (lookat) */
@@ -459,8 +530,12 @@ void geo_rec_tri(RspState *st, uint32_t w0, uint32_t w1, const Gfx *at, const Gf
 }
 
 const Gfx *geo_resume(RspState *st, const Gfx *pc, const Gfx **stack, int *depth) {
+    int why = st->geo_resume;
     st->geo_resume = 0;
-    if (!st->in_room) return pc;
+#ifdef OBJ_CACHE
+    if (OBJ_HERE(st)) return geo_start(st, pc, stack, depth);
+#endif
+    if (!st->in_room || why == 2) return pc; /* 2: a decal drawn live, objects only */
     return geo_start(st, pc, stack, depth);
 }
 
@@ -512,6 +587,12 @@ void geo_rec_colors(const uint32_t *q, const GeVtx *a, const GeVtx *b, const GeV
 }
 
 void geo_rec_addr(uint32_t w1, const void *p) {
+#ifdef OBJ_CACHE
+    if (sSt->geo_rec == 2) {
+        obj_rec_addr(w1, p);
+        return;
+    }
+#endif
     if (!GEO_STATIC(w1)) {
         geo_rec_abort();
         return;
@@ -563,6 +644,12 @@ static void rec_begin(RspState *st, GeoPc *e, const Gfx *pc, int depth, const ui
 
 /* the block ends before the command at end_pc, with the display-list stack as it is */
 void geo_end(RspState *st, const Gfx *end_pc, const Gfx **stack, int depth) {
+#ifdef OBJ_CACHE
+    if (sSt->geo_rec == 2) {
+        obj_rec_end(st);
+        return;
+    }
+#endif
     GeoBlock *b = sRec;
     if (!b) {
         rec_stop();
@@ -646,12 +733,25 @@ void geo_end(RspState *st, const Gfx *end_pc, const Gfx **stack, int depth) {
     geo_stats[2]++;
 }
 
+/* recording: a call into a per-frame list */
+void geo_rec_dyn(RspState *st, uint32_t w0, uint32_t w1, const Gfx *at, const Gfx **stack, int depth) {
+#ifdef OBJ_CACHE
+    if (st->geo_rec == 2 && obj_rec_inc(st, w0, w1)) return;
+#endif
+    (void)w0, (void)w1;
+    geo_end(st, at, stack, depth);
+}
+
 /* ---- replay ---- */
 
 /* the DMA may still feed the GXFIFO: anything else for the GE waits for it first (sGuardBe) */
 static void guard_off(void) {
     ge_nds_dma_wait();
     sSt->be = sReal;
+}
+
+void geo_guard(RspState *st) {
+    st->be = &sGuardBe;
 }
 
 /* the lights a lit color reads: the directional ones and the ambient after them */
@@ -736,7 +836,8 @@ static int replay(RspState *st, GeoBlock *b, const Gfx **pc, const Gfx **stack, 
         const uint8_t *portal_addr = st->portal_addr;
         uint16_t pw = st->portal_w, ph = st->portal_h;
         uint8_t prec = st->portal_rec, pdrawn = st->portal_drawn;
-        uint8_t geo_on = st->geo_on;
+        uint8_t geo_on = st->geo_on, obj_on = st->obj_on;
+        uint32_t lost0 = st->vtx_lost[0] & ~(uint32_t)b->vtx_mask, lost1 = st->vtx_lost[1] & ~(uint32_t)(b->vtx_mask >> 32);
         RspLights lights;
         memcpy(&lights, &st->lights, sizeof lights);
         int8_t geo_dyn = st->geo_dyn, geo_d0 = st->geo_d0;
@@ -763,6 +864,7 @@ static int replay(RspState *st, GeoBlock *b, const Gfx **pc, const Gfx **stack, 
         st->cap_addr = cap_addr, st->cap_bytes = cap_bytes, st->cap_rects = cap_rects, st->cap_tex = cap_tex;
         st->portal_addr = portal_addr, st->portal_w = pw, st->portal_h = ph, st->portal_rec = prec;
         st->portal_drawn = pdrawn;
+        st->obj_on = obj_on, st->vtx_lost[0] = lost0, st->vtx_lost[1] = lost1;
         st->geo_on = geo_on, st->geo_dyn = geo_dyn, st->geo_d0 = geo_d0;
         memcpy(&st->lights, &lights, sizeof lights);
         st->lights_dirty = 1; /* light_coeff is the recording's */
@@ -790,8 +892,11 @@ static int replay(RspState *st, GeoBlock *b, const Gfx **pc, const Gfx **stack, 
 
 /* a start point: returns where the decoder goes on (the block's end when replayed) */
 const Gfx *geo_start(RspState *st, const Gfx *pc, const Gfx **stack, int *depth) {
-    if (!st->geo_on || st->geo_rec || st->portal_addr || st->bg_prev || !st->tcache) return pc;
+    if (!st->geo_on || st->geo_rec || st->portal_addr || (st->bg_prev && st->in_room) || !st->tcache) return pc;
     if (!(st->geo_static >> *depth & 1)) return pc; /* this list is not static memory */
+#ifdef OBJ_CACHE
+    if (OBJ_HERE(st)) return obj_start(st, pc, stack, depth);
+#endif
     GeoPc *e = pc_find(pc, 1);
     if (!e) return pc;
     uint32_t frame = frame_now();
@@ -867,6 +972,9 @@ GUARD(set_poly_equal, (void *ctx, int on), set_poly_equal(ctx, on))
 GUARD(set_poly_fog, (void *ctx, int on), set_poly_fog(ctx, on))
 
 void geo_backends_init(void) {
+#ifdef OBJ_CACHE
+    obj_backend_init();
+#endif
     sRecBe = *sReal;
     sRecBe.triangle = ge_nds_rec_triangle;
     sRecBe.rect = abort_rect;
