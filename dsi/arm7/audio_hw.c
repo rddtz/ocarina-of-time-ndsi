@@ -8,9 +8,9 @@
 /* 2 ticks per VBlank period (263 lines * 355 dots * 6 clocks), in system ticks of 64 clocks */
 #define STEP_PERIOD (263 * 355 * 6 / 64 / 2 / STEPS)
 #define FADE_AFTER (16 * STEPS) /* steps without a tick (a long load) before the sound fades out */
-#define TRIM_WINDOW 512         /* ticks: a queue never shorter than TRIM_KEEP over this many is shortened by one */
+#define TRIM_WINDOW 32          /* ticks: a queue never shorter than TRIM_KEEP over this many is shortened by one */
 #define TRIM_KEEP 12
-#define FILL_MAX 40
+#define FILL_MAX 44
 
 static AhwShared *sShared;
 static TickTask sTask;
