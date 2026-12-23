@@ -56,6 +56,12 @@ void rsp_portal_draw(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
         uv[i][0] = (int32_t)v->s << 11; /* s10.5 -> 16.16 */
         uv[i][1] = ((int32_t)v->t << 11) + (row << 16);
     }
+    if (st->geometry_mode & G_CULL_BACK) { /* the Equipment page folded away under the save prompt */
+        float x[3], y[3], w[3];
+        for (int i = 0; i < 3; i++) x[i] = (float)clip[i][0], y[i] = (float)clip[i][1], w[i] = (float)clip[i][3];
+        if (x[0] * (y[1] * w[2] - y[2] * w[1]) - y[0] * (x[1] * w[2] - x[2] * w[1]) + w[0] * (x[1] * y[2] - x[2] * y[1]) < 0)
+            return;
+    }
     int32_t d = st->depth_sent, reserve = 0;
     if (st->depth_mode_sent == GE_DEPTH_FLAT && d <= DEPTH_OVL_TOP) {
         reserve = (d - DEPTH_OVL_MIN) / 2;
