@@ -23,7 +23,13 @@
 #define BAKE_BUDGET_TEXELS 16384u /* per frame: beyond it, the plain texture this frame */
 #define TEXKEY_TRI_BAKED 0xB1     /* TexKey fmt: outside G_IM_FMT_* (rect_bake uses 0xB0) */
 
-static uint8_t sRgba0[BAKE_MAX_TEXELS * 4], sOut[BAKE_MAX_TEXELS * 4];
+#ifdef ARM9
+#define BIG_BSS __attribute__((section(".twl_bss"))) /* DSi main RAM: the DS part (3.5 MB) is nearly full */
+#else
+#define BIG_BSS
+#endif
+
+static uint8_t sRgba0[BAKE_MAX_TEXELS * 4] BIG_BSS, sOut[BAKE_MAX_TEXELS * 4] BIG_BSS;
 static uint8_t sIdx[BAKE_MAX_TEXELS];
 static uint32_t sBudgetFrame, sBudgetUsed;
 static unsigned sStat[4];
@@ -101,7 +107,14 @@ typedef struct {
     uint32_t prim, env, two_lod, age;
     uint8_t seen[1024];
     uint32_t v[1024];
+    /* I8 textures: the A3I5 texel of every pair and its palette, made when the constants come a second time */
+    uint32_t uses;
+    int ready; /* 1: idx and pal are valid, -1: no palette fits */
+    uint8_t idx[1024];
+    uint16_t pal[32];
 } GreyPairs;
+
+static uint16_t sCol[1024]; /* TEXEL1's column for each of TEXEL0's */
 
 static uint32_t grey_pair(GreyPairs *g, CcProg *prog, const uint32_t rcp[4], unsigned a, unsigned b) {
     unsigned i = (a >> 3) << 5 | b >> 3;
@@ -113,9 +126,9 @@ static uint32_t grey_pair(GreyPairs *g, CcProg *prog, const uint32_t rcp[4], uns
     return g->v[i];
 }
 
-static void grey_bake2(RspState *st, int two, CcProg *prog, const uint32_t rcp[4], const TexDesc *d0, const TexDesc *d1,
-                       int ds, int dt) {
-    static GreyPairs sPairs[4];
+/* the results kept for the combiner and constants of st */
+static GreyPairs *grey_pairs(const RspState *st, int two) {
+    static GreyPairs sPairs[4] BIG_BSS;
     static uint32_t sAge;
     GreyPairs *g = &sPairs[0];
     uint32_t prim, env, two_lod = (uint32_t)(two != 0) << 8 | st->prim_lod | 1u << 9;
@@ -131,16 +144,20 @@ static void grey_bake2(RspState *st, int two, CcProg *prog, const uint32_t rcp[4
     if (g->combine != st->combine || g->prim != prim || g->env != env || g->two_lod != two_lod) {
         g->combine = st->combine, g->prim = prim, g->env = env, g->two_lod = two_lod;
         memset(g->seen, 0, sizeof g->seen);
+        g->uses = 0, g->ready = 0;
     }
     g->age = ++sAge;
-    static uint16_t col[BAKE_MAX_TEXELS];
+    return g;
+}
+
+static void grey_bake2(GreyPairs *g, CcProg *prog, const uint32_t rcp[4], const TexDesc *d0, const TexDesc *d1, int ds, int dt) {
     int w = d0->width, h = d0->height, one = d0->fmt == G_IM_FMT_I && d1->fmt == G_IM_FMT_I;
-    for (int x = 0; x < w; x++) col[x] = (uint16_t)(tile_axis(x + ds, d1->cms, d1->masks, d1->width) * 4);
+    for (int x = 0; x < w; x++) sCol[x] = (uint16_t)(tile_axis(x + ds, d1->cms, d1->masks, d1->width) * 4);
     uint32_t *o = (uint32_t *)(void *)sRgba0;
     for (int y = 0; y < h; y++) {
         const uint8_t *r1 = sOut + tile_axis(y + dt, d1->cmt, d1->maskt, d1->height) * d1->width * 4;
         for (int x = 0; x < w; x++, o++) {
-            const uint8_t *t1 = r1 + col[x];
+            const uint8_t *t1 = r1 + sCol[x];
             uint32_t t0 = *o, c = grey_pair(g, prog, rcp, t0 & 0xFF, t1[0]);
             if (!one) c = (c & 0x00FFFFFFu) | (grey_pair(g, prog, rcp, t0 >> 24, t1[3]) & 0xFF000000u);
             *o = c;
@@ -149,10 +166,11 @@ static void grey_bake2(RspState *st, int two, CcProg *prog, const uint32_t rcp[4
 }
 
 /* 32 colors for a picture whose colors lie on a line (a blend of two constants): even steps along the channel that
- * varies most. Returns 0, or -1 when some color is far from its step. */
-static int line_pal(const uint8_t *px, uint32_t n, uint8_t *idx, uint16_t pal[32]) {
+ * varies most. Channels without a reciprocal are left out (the vertex color has them at 0). Returns 0, or -1 when some
+ * color is far from its step. */
+static int line_pal(const uint8_t *px, uint32_t n, const uint32_t rcp[4], uint8_t *idx, uint16_t pal[32]) {
     uint8_t lo[3] = {255, 255, 255}, hi[3] = {0, 0, 0}, mn[32][3], mx[32][3], at[256];
-    int ch = 0;
+    int ch = rcp[0] ? 0 : rcp[1] ? 1 : 2;
     for (uint32_t i = 0; i < n; i++) {
         const uint8_t *p = px + i * 4;
         if (p[3] < 16) continue;
@@ -161,8 +179,8 @@ static int line_pal(const uint8_t *px, uint32_t n, uint8_t *idx, uint16_t pal[32
             if (p[c] > hi[c]) hi[c] = p[c];
         }
     }
-    for (int c = 1; c < 3; c++)
-        if (hi[c] - lo[c] > hi[ch] - lo[ch]) ch = c;
+    for (int c = 0; c < 3; c++)
+        if (rcp[c] && hi[c] - lo[c] > hi[ch] - lo[ch]) ch = c;
     for (int v = lo[ch]; v <= hi[ch]; v++) at[v] = (uint8_t)(hi[ch] > lo[ch] ? (v - lo[ch]) * 31 / (hi[ch] - lo[ch]) : 0);
     memset(mn, 255, sizeof mn), memset(mx, 0, sizeof mx);
     for (uint32_t i = 0; i < n; i++) {
@@ -183,11 +201,34 @@ static int line_pal(const uint8_t *px, uint32_t n, uint8_t *idx, uint16_t pal[32
     for (int l = 0; l < 32; l++) {
         if (mn[l][0] > mx[l][0]) continue; /* no texel */
         for (int c = 0; c < 3; c++) {
-            if (mx[l][c] - mn[l][c] > 24) return -1;
+            if (rcp[c] && mx[l][c] - mn[l][c] > 24) return -1;
             pal[l] |= (uint16_t)(((mx[l][c] + mn[l][c]) >> 4) << (c * 5));
         }
     }
     return 0;
+}
+
+/* two I8 textures: straight to A3I5 texels in sIdx. 0: not this way (the constants are new, or no palette) */
+static int grey_bake2_i8(GreyPairs *g, CcProg *prog, const uint32_t rcp[4], const TexDesc *d0, const TexDesc *d1, int ds, int dt) {
+    if (++g->uses < 2 || g->ready < 0) return 0;
+    if (!g->ready) {
+        for (unsigned i = 0; i < 1024; i++) grey_pair(g, prog, rcp, (i >> 5) << 3, (i & 31) << 3);
+        g->ready = line_pal((const uint8_t *)g->v, 1024, rcp, g->idx, g->pal) ? -1 : 1;
+        if (g->ready < 0) return 0;
+    }
+    int w = d0->width, h = d0->height;
+    uintptr_t sw = tex_swap64 ? 7 : 0;
+    uint8_t *o = sIdx;
+    for (int x = 0; x < w; x++) sCol[x] = (uint16_t)tile_axis(x + ds, d1->cms, d1->masks, d1->width);
+    for (int y = 0; y < h; y++) {
+        const uint8_t *r0 = d0->addr + y * d0->line_bytes;
+        const uint8_t *r1 = d1->addr + tile_axis(y + dt, d1->cmt, d1->maskt, d1->height) * d1->line_bytes;
+        for (int x = 0; x < w; x++) {
+            unsigned a = *(const uint8_t *)((uintptr_t)(r0 + x) ^ sw), b = *(const uint8_t *)((uintptr_t)(r1 + sCol[x]) ^ sw);
+            *o++ = g->idx[(a >> 3) << 5 | b >> 3];
+        }
+    }
+    return 1;
 }
 
 /* the 32 colors of a grey texture: its texels hold the intensity's 5 high bits */
@@ -302,7 +343,7 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     /* I and IA texels: color depends on the intensity only and alpha on the alpha only, so the combiner runs once
      * per value */
     int grey = (d0.fmt == G_IM_FMT_I || d0.fmt == G_IM_FMT_IA) && !reads_alpha(c0) && !(two && reads_alpha(c1));
-    if (mask == 3 && d1.fmt != G_IM_FMT_I && d1.fmt != G_IM_FMT_IA) grey = 0;
+    if (d0.width > 1024 || (mask == 3 && d1.fmt != G_IM_FMT_I && d1.fmt != G_IM_FMT_IA)) grey = 0;
     /* the same texels in another color (dust and smoke: a random one per particle): only a palette. img: all the
      * texels depend on besides the address, the color constants only through an alpha that is baked */
     uint32_t img = fnv(fnv(2166136261u, (uint32_t)opaque << 8 | (uint32_t)(need & 2)), (uint32_t)k.w << 16 | k.h);
@@ -330,9 +371,17 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
         st->tcache->degraded++;
         return 0;
     }
-    if (tex_decode_rgba8888(&d0, sRgba0, BAKE_MAX_TEXELS)) return bake_fail(st);
     /* two texels: TEXEL1 decoded into sOut, the result written over TEXEL0 */
     uint8_t *out = mask == 3 ? sRgba0 : sOut;
+#ifdef BAKE_GREY
+    GreyPairs *pairs = grey && mask == 3 ? grey_pairs(st, two) : 0;
+    int direct = pairs && !opaque && d0.fmt == G_IM_FMT_I && d1.fmt == G_IM_FMT_I && d0.siz == G_IM_SIZ_8b &&
+                 d1.siz == G_IM_SIZ_8b && d0.addr && d1.addr && grey_bake2_i8(pairs, &prog, rcp, &d0, &d1, ds, dt);
+#else
+    enum { direct = 0 };
+#endif
+    if (!direct) {
+    if (tex_decode_rgba8888(&d0, sRgba0, BAKE_MAX_TEXELS)) return bake_fail(st);
     if (mask == 3 && tex_decode_rgba8888(&d1, sOut, BAKE_MAX_TEXELS)) return bake_fail(st);
     sBudgetUsed += n;
     tri_bake_dbg[0] += n, tri_bake_dbg[1] = (unsigned)(st->combine >> 32), tri_bake_dbg[2] = (unsigned)st->combine;
@@ -342,7 +391,7 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
 #ifdef BAKE_GREY
     static uint32_t lut[256];
     if (grey && mask == 3) {
-        grey_bake2(st, two, &prog, rcp, &d0, &d1, ds, dt);
+        grey_bake2(pairs, &prog, rcp, &d0, &d1, ds, dt);
     } else if (grey) {
         static uint8_t seen[256];
         const uint8_t *s = sRgba0;
@@ -350,6 +399,8 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
         for (uint32_t i = 0; i < n; i++) seen[s[i * 4]] = seen[s[i * 4 + 3]] = 1;
         for (uint32_t v = 0; v < 256; v++)
             if (seen[v]) lut[v] = scaled(cc_run_tex(&prog, white, v * 0x01010101u, v * 0x01010101u), v * 0x01010101u, rcp);
+        if (!(need & 2)) /* the texel's own alpha: a faint PRIM alpha would leave few steps of it */
+            for (uint32_t v = 0; v < 256; v++) lut[v] = (lut[v] & 0x00FFFFFFu) | v << 24;
         uint32_t *g = (uint32_t *)(void *)sOut;
         for (uint32_t i = 0; i < n; i++) g[i] = (lut[s[i * 4]] & 0x00FFFFFFu) | (lut[s[i * 4 + 3]] & 0xFF000000u);
     }
@@ -370,6 +421,7 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
         if (opaque == 1) o[i] |= 0xFF000000u;
         else if (opaque == 2) o[i] = (o[i] & 0x00FFFFFFu) | ((o[i] >> 31) ? 0xFF000000u : 0); /* cutout */
     }
+    }
 
     int slot = prev_slot(d0.addr);
 
@@ -377,13 +429,15 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     uint16_t *pal = 0;
     uint32_t pal_bytes = 0;
     /* packed in place at the staging head (tex_cache_stage(c, 0)), then reserved */
-    if (tex_has_partial_alpha(out, (int)n)) {
+    if (direct || tex_has_partial_alpha(out, (int)n)) {
         uint16_t qpal[32];
 #ifdef BAKE_GREY
-        if (grey && mask != 3) { /* one palette entry per 5-bit intensity: no color search */
+        if (direct) {
+            memcpy(qpal, pairs->pal, sizeof qpal);
+        } else if (grey && mask != 3) { /* one palette entry per 5-bit intensity: no color search */
             grey_pal(&prog, rcp, qpal);
-            for (uint32_t i = 0; i < n; i++) sIdx[i] = (uint8_t)(o[i] >> 28 ? (s0[i] >> 3 & 31) | o[i] >> 29 << 5 : 0);
-        } else if (!grey || line_pal(out, n, sIdx, qpal))
+            for (uint32_t i = 0; i < n; i++) sIdx[i] = (uint8_t)(out[i * 4 + 3] >> 4 ? sRgba0[i * 4] >> 3 | (out[i * 4 + 3] >> 5) << 5 : 0);
+        } else if (!grey || line_pal(out, n, rcp, sIdx, qpal))
 #endif
         if (tex_quant_a3i5(out, d0.width, d0.height, sIdx, qpal)) return bake_fail(st);
         uint8_t *dst = tex_cache_stage(st->tcache, 0);
