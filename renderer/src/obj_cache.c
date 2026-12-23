@@ -53,7 +53,13 @@
 #define OBJ_IDS 128
 #define OBJ_INCS 6
 #define OBJ_INC_CMDS 24 /* commands of the per-frame lists in a block, in all */
-#define OBJ_REC_FRAME 24 /* recordings per frame */
+#ifndef OBJ_REC_FRAME
+#define OBJ_REC_FRAME 6 /* recordings per frame: new objects are spread over a few */
+#endif
+#ifndef OBJ_STREAK
+#define OBJ_STREAK 3    /* recorded in this many frames running: drawn live for OBJ_REST frames */
+#endif
+#define OBJ_REST 30
 #define OBJ_LIGHTS 4
 
 #define GX(id) (*(volatile uint32_t *)(0x04000400 + (id) * 4))
@@ -152,8 +158,8 @@ typedef struct ObjBlock {
 typedef struct {
     const Gfx *pc;
     ObjBlock *first;
-    uint32_t skip_until;
-    uint16_t recs, hits;
+    uint32_t skip_until, rec_frame;
+    uint16_t recs, hits, streak;
 } ObjPc;
 
 static uint8_t *sArena, *sHead, *sEnd;
@@ -1310,6 +1316,14 @@ const Gfx *obj_start(RspState *st, const Gfx *pc, const Gfx **stack, int *depth)
     }
     if (sRecFrame != frame) sRecFrame = frame, sRecCount = 0;
     if (sRecCount >= OBJ_REC_FRAME) return pc;
+    if (frame != e->rec_frame) { /* a color that changes every frame (fades) */
+        e->streak = frame - e->rec_frame == 1 ? e->streak + 1 : 0;
+        e->rec_frame = frame;
+        if (e->streak >= OBJ_STREAK) {
+            e->skip_until = frame + OBJ_REST, e->streak = 0;
+            return pc;
+        }
+    }
     rec_begin(st, e, pc, *depth);
     return pc;
 }
