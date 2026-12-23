@@ -126,6 +126,21 @@ static int same_key(const TexKey *a, const TexKey *b) {
            a->alpha_cut == b->alpha_cut && a->alpha_only == b->alpha_only;
 }
 
+/* an entry was filled: its row in the search tables */
+static void entry_placed(TexCache *c, const TexEntry *e) {
+    int i = (int)(e - c->e);
+    c->vram_iv[i] = (e->tex.vram_off >> 3) << 16 | ((e->tex.vram_off + e->bytes - 1) >> 3);
+    c->pal_iv[i] = e->pal_bytes ? (e->tex.pal_off >> 4) << 16 | ((e->tex.pal_off + e->pal_bytes - 1) >> 4) : 0xFFFF0000u;
+    c->pal_hash[i] = e->pal_hash;
+}
+
+/* the first row from i on that overlaps the units lo..hi; TEX_CACHE_ENTRIES: none */
+TEX_HOT static int iv_next(const uint32_t *iv, int i, uint32_t lo, uint32_t hi) {
+    for (; i < TEX_CACHE_ENTRIES; i++)
+        if ((iv[i] & 0xFFFF) >= lo && iv[i] >> 16 <= hi) break;
+    return i;
+}
+
 /* Reserve [off, off + bytes) in VRAM, ring order. A texture used this frame in the way makes the search jump
  * past it; -1 when a whole lap finds no room. What overlaps the reserved range is evicted. */
 static int64_t vram_alloc_keep(TexCache *c, uint32_t bytes, uint32_t keep_from) {
@@ -138,20 +153,14 @@ static int64_t vram_alloc_keep(TexCache *c, uint32_t bytes, uint32_t keep_from) 
         }
         if (travelled > c->vram_bytes) return -1;
         const TexEntry *block = 0;
-        for (int i = 0; i < TEX_CACHE_ENTRIES && !block; i++) {
-            const TexEntry *e = &c->e[i];
-            if (e->used && e->last_frame >= keep_from && e->tex.vram_off < off + bytes && off < e->tex.vram_off + e->bytes)
-                block = e;
-        }
+        for (int i = -1; !block && (i = iv_next(c->vram_iv, i + 1, off >> 3, (off + bytes - 1) >> 3)) < TEX_CACHE_ENTRIES;)
+            if (c->e[i].used && c->e[i].last_frame >= keep_from) block = &c->e[i];
         if (!block) break;
         uint32_t next = (block->tex.vram_off + block->bytes + 7) & ~7u;
         travelled += next - off;
         off = next;
     }
-    for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
-        TexEntry *e = &c->e[i];
-        if (e->used && e->tex.vram_off < off + bytes && off < e->tex.vram_off + e->bytes) e->used = 0;
-    }
+    for (int i = -1; (i = iv_next(c->vram_iv, i + 1, off >> 3, (off + bytes - 1) >> 3)) < TEX_CACHE_ENTRIES;) c->e[i].used = 0;
     c->ring = (off + bytes + 7) & ~7u;
     return off;
 }
@@ -165,9 +174,13 @@ static int64_t vram_alloc(TexCache *c, uint32_t bytes) {
 
 static TexEntry *free_entry(TexCache *c) {
     TexEntry *old = 0;
-    for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
+    for (int n = 0; n < TEX_CACHE_ENTRIES; n++) {
+        uint32_t i = (c->free_at + (uint32_t)n) % TEX_CACHE_ENTRIES;
         TexEntry *e = &c->e[i];
-        if (!e->used) return e;
+        if (!e->used) {
+            c->free_at = i;
+            return e;
+        }
         if (e->last_frame != c->frame && (!old || e->last_frame < old->last_frame)) old = e; /* least recent */
     }
     return old; /* its VRAM is simply abandoned to the ring */
@@ -184,21 +197,14 @@ static int64_t pal_alloc_keep(TexCache *c, uint32_t bytes, uint32_t keep_from) {
         }
         if (travelled > span) return -1;
         const TexEntry *block = 0;
-        for (int i = 0; i < TEX_CACHE_ENTRIES && !block; i++) {
-            const TexEntry *e = &c->e[i];
-            if (e->used && e->pal_bytes && e->last_frame >= keep_from && e->tex.pal_off < off + bytes &&
-                off < e->tex.pal_off + e->pal_bytes)
-                block = e;
-        }
+        for (int i = -1; !block && (i = iv_next(c->pal_iv, i + 1, off >> 4, (off + bytes - 1) >> 4)) < TEX_CACHE_ENTRIES;)
+            if (c->e[i].used && c->e[i].last_frame >= keep_from) block = &c->e[i];
         if (!block) break;
         uint32_t next = (block->tex.pal_off + block->pal_bytes + 15) & ~15u;
         travelled += next - off;
         off = next;
     }
-    for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
-        TexEntry *e = &c->e[i];
-        if (e->used && e->pal_bytes && e->tex.pal_off < off + bytes && off < e->tex.pal_off + e->pal_bytes) e->used = 0;
-    }
+    for (int i = -1; (i = iv_next(c->pal_iv, i + 1, off >> 4, (off + bytes - 1) >> 4)) < TEX_CACHE_ENTRIES;) c->e[i].used = 0;
     c->pal_ring = off + bytes;
     return off;
 }
@@ -212,10 +218,10 @@ static uint32_t pal_content_hash(const uint16_t *pal, uint32_t bytes) {
 }
 
 /* a live texture whose palette has this content (its VRAM copy can be reused, no upload) */
-static const TexEntry *pal_find(const TexCache *c, uint32_t hash, uint32_t bytes) {
+TEX_HOT static const TexEntry *pal_find(const TexCache *c, uint32_t hash, uint32_t bytes) {
     for (int i = 0; i < TEX_CACHE_ENTRIES; i++) {
         const TexEntry *e = &c->e[i];
-        if (e->used && e->pal_bytes == bytes && e->pal_hash == hash) return e;
+        if (c->pal_hash[i] == hash && e->used && e->pal_bytes == bytes) return e;
     }
     return 0;
 }
@@ -395,6 +401,7 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     e->tex.mirror_t = (d->cmt & G_TX_MIRROR) && d->maskt;
     e->tex.color0_transparent = pal ? (uint8_t)c0 : 0;
     e->tex.pal_off = pal ? (uint32_t)poff : 0;
+    entry_placed(c, e);
     if (++c->inserts > TEX_HASH_SLOTS / 2 - TEX_CACHE_ENTRIES) slot_rebuild(c);
     else slot_insert(c, h, (int)(e - c->e));
     c->be->tex_upload(c->be->ctx, e->tex.vram_off, dst, p.bytes);
@@ -453,6 +460,7 @@ const GeTex *tex_cache_put(TexCache *c, const TexKey *k, const uint8_t *data, co
     e->tex.log_h = p->log_h;
     e->tex.repeat_s = e->tex.repeat_t = e->tex.mirror_s = e->tex.mirror_t = 0;
     e->tex.color0_transparent = 0;
+    entry_placed(c, e);
     if (++c->inserts > TEX_HASH_SLOTS / 2 - TEX_CACHE_ENTRIES) slot_rebuild(c);
     else slot_insert(c, key_hash(k), (int)(e - c->e));
     c->be->tex_upload(c->be->ctx, e->tex.vram_off, data, p->bytes);
@@ -494,6 +502,7 @@ const GeTex *tex_cache_put_pal(TexCache *c, const TexKey *k, uint32_t img_id, co
     }
     n.key = *k, n.gen = ++c->gen, n.pal_bytes = pal_bytes, n.pal_hash = 0, n.last_frame = c->frame, n.used = 1;
     *e = n;
+    entry_placed(c, e);
     log_use(c, e);
     if (++c->inserts > TEX_HASH_SLOTS / 2 - TEX_CACHE_ENTRIES) slot_rebuild(c);
     else slot_insert(c, key_hash(k), (int)(e - c->e));

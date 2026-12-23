@@ -42,6 +42,10 @@ typedef struct {
 typedef struct TexCache {
     const GeBackend *be;
     TexEntry e[TEX_CACHE_ENTRIES];
+    /* the entries' places side by side, for the searches of a miss: first unit << 16 | last unit, of 8 bytes (vram)
+     * and 16 bytes (palette). Set when an entry is filled, stale once it is not used */
+    uint32_t vram_iv[TEX_CACHE_ENTRIES], pal_iv[TEX_CACHE_ENTRIES], pal_hash[TEX_CACHE_ENTRIES];
+    uint32_t free_at;             /* the search for an unused entry starts here */
     int16_t slot[TEX_HASH_SLOTS]; /* key hash -> entry index, -1 empty; may point at reused entries */
     uint32_t inserts;             /* since the last rebuild of slot[] */
     uint32_t ring;       /* next VRAM offset */
