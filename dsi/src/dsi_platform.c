@@ -190,9 +190,21 @@ unsigned short PortInput_GetPad(signed char *outX, signed char *outY) {
         if (aim) y = aim_axis((y > 0) - (y < 0), &sRunY);
         else sRunY = 0;
     }
+    unsigned short b = 0;
+    {
+        /* while the ocarina takes notes the D-pad is the C buttons, as the arrows on the staff, instead of the stick
+         * (which bends the pitch: a bent note spoils a song); set in free play, taught songs and the games alike */
+        extern u8 sIsOcarinaInputEnabled; /* game/src/audio/game/general.c */
+        if (sIsOcarinaInputEnabled) {
+            if (k & KEY_UP) b |= 0x0008;
+            if (k & KEY_DOWN) b |= 0x0004;
+            if (k & KEY_LEFT) b |= 0x0002;
+            if (k & KEY_RIGHT) b |= 0x0001;
+            x = y = 0;
+        }
+    }
     if (outX) *outX = x;
     if (outY) *outY = y;
-    unsigned short b = 0;
     if (k & KEY_A) b |= 0x8000;      /* A */
     if (k & KEY_B) b |= 0x4000;      /* B */
     if (k & KEY_L) b |= 0x2000;      /* Z */
