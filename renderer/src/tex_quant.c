@@ -48,7 +48,7 @@ TEX_HOT static void box_range(const uint8_t *rgba, const uint16_t *list, QBox *b
 /* the box's texels by rising value of its widest channel (counting sort, stable) */
 TEX_HOT static void box_sort(const uint8_t *rgba, uint16_t *list, const QBox *b) {
     static BIG_BSS uint16_t tmp[TEX_DECODE_MAX_TEXELS];
-    uint16_t at[256];
+    static uint16_t at[256]; /* not on the stack: it is DTCM and nearly full */
     const uint8_t *v = rgba + b->ch;
     uint16_t *p = list + b->start;
     int n = b->count, sum = 0;
@@ -64,7 +64,7 @@ TEX_HOT static void box_sort(const uint8_t *rgba, uint16_t *list, const QBox *b)
 
 TEX_HOT int tex_quant_pal(const uint8_t *rgba, int n, int ncolors, uint8_t *out, uint16_t *pal) {
     static BIG_BSS uint16_t list[TEX_DECODE_MAX_TEXELS];
-    QBox box[32];
+    static QBox box[32];
     int m = 0, nbox = 1, ibits = ncolors == 8 ? 3 : 5;
     if (ncolors != 8 && ncolors != 32) return -1;
     if (n > (int)TEX_DECODE_MAX_TEXELS) return -1;
