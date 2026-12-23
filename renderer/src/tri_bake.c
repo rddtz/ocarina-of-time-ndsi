@@ -83,6 +83,103 @@ static uint32_t scaled(uint32_t r, uint32_t t, const uint32_t rcp[4]) {
 }
 
 #ifdef BAKE_GREY
+/* Two grey texels (flames, a scrolling mask over the shape: a bake per frame): the results for 32 x 32 pairs of
+ * values are kept while the combiner and its constants stay, filled as they are met. sRgba0, sOut: the two
+ * textures; the result goes to sRgba0. */
+typedef struct {
+    uint64_t combine;
+    uint32_t prim, env, two_lod, age;
+    uint8_t seen[1024];
+    uint32_t v[1024];
+} GreyPairs;
+
+static uint32_t grey_pair(GreyPairs *g, CcProg *prog, const uint32_t rcp[4], unsigned a, unsigned b) {
+    unsigned i = (a >> 3) << 5 | b >> 3;
+    if (!g->seen[i]) {
+        uint32_t t0 = ((a & 0xF8) | a >> 5) * 0x01010101u, t1 = ((b & 0xF8) | b >> 5) * 0x01010101u;
+        g->v[i] = scaled(cc_run_tex(prog, 0xFFFFFFFFu, t0, t1), t0, rcp);
+        g->seen[i] = 1;
+    }
+    return g->v[i];
+}
+
+static void grey_bake2(RspState *st, int two, CcProg *prog, const uint32_t rcp[4], const TexDesc *d0, const TexDesc *d1,
+                       int ds, int dt) {
+    static GreyPairs sPairs[4];
+    static uint32_t sAge;
+    GreyPairs *g = &sPairs[0];
+    uint32_t prim, env, two_lod = (uint32_t)(two != 0) << 8 | st->prim_lod | 1u << 9;
+    memcpy(&prim, st->prim, 4), memcpy(&env, st->env, 4);
+    for (int i = 0; i < 4; i++) {
+        GreyPairs *p = &sPairs[i];
+        if (p->combine == st->combine && p->prim == prim && p->env == env && p->two_lod == two_lod) {
+            g = p;
+            break;
+        }
+        if (p->age < g->age) g = p;
+    }
+    if (g->combine != st->combine || g->prim != prim || g->env != env || g->two_lod != two_lod) {
+        g->combine = st->combine, g->prim = prim, g->env = env, g->two_lod = two_lod;
+        memset(g->seen, 0, sizeof g->seen);
+    }
+    g->age = ++sAge;
+    static uint16_t col[BAKE_MAX_TEXELS];
+    int w = d0->width, h = d0->height, one = d0->fmt == G_IM_FMT_I && d1->fmt == G_IM_FMT_I;
+    for (int x = 0; x < w; x++) col[x] = (uint16_t)(tile_axis(x + ds, d1->cms, d1->masks, d1->width) * 4);
+    uint32_t *o = (uint32_t *)(void *)sRgba0;
+    for (int y = 0; y < h; y++) {
+        const uint8_t *r1 = sOut + tile_axis(y + dt, d1->cmt, d1->maskt, d1->height) * d1->width * 4;
+        for (int x = 0; x < w; x++, o++) {
+            const uint8_t *t1 = r1 + col[x];
+            uint32_t t0 = *o, c = grey_pair(g, prog, rcp, t0 & 0xFF, t1[0]);
+            if (!one) c = (c & 0x00FFFFFFu) | (grey_pair(g, prog, rcp, t0 >> 24, t1[3]) & 0xFF000000u);
+            *o = c;
+        }
+    }
+}
+
+/* 32 colors for a picture whose colors lie on a line (a blend of two constants): even steps along the channel that
+ * varies most. Returns 0, or -1 when some color is far from its step. */
+static int line_pal(const uint8_t *px, uint32_t n, uint8_t *idx, uint16_t pal[32]) {
+    uint8_t lo[3] = {255, 255, 255}, hi[3] = {0, 0, 0}, mn[32][3], mx[32][3], at[256];
+    int ch = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *p = px + i * 4;
+        if (p[3] < 16) continue;
+        for (int c = 0; c < 3; c++) {
+            if (p[c] < lo[c]) lo[c] = p[c];
+            if (p[c] > hi[c]) hi[c] = p[c];
+        }
+    }
+    for (int c = 1; c < 3; c++)
+        if (hi[c] - lo[c] > hi[ch] - lo[ch]) ch = c;
+    for (int v = lo[ch]; v <= hi[ch]; v++) at[v] = (uint8_t)(hi[ch] > lo[ch] ? (v - lo[ch]) * 31 / (hi[ch] - lo[ch]) : 0);
+    memset(mn, 255, sizeof mn), memset(mx, 0, sizeof mx);
+    for (uint32_t i = 0; i < n; i++) {
+        const uint8_t *p = px + i * 4;
+        unsigned l;
+        if (p[3] < 16) {
+            idx[i] = 0;
+            continue;
+        }
+        l = at[p[ch]];
+        idx[i] = (uint8_t)(l | (p[3] >> 5) << 5);
+        for (int c = 0; c < 3; c++) {
+            if (p[c] < mn[l][c]) mn[l][c] = p[c];
+            if (p[c] > mx[l][c]) mx[l][c] = p[c];
+        }
+    }
+    memset(pal, 0, 32 * sizeof pal[0]);
+    for (int l = 0; l < 32; l++) {
+        if (mn[l][0] > mx[l][0]) continue; /* no texel */
+        for (int c = 0; c < 3; c++) {
+            if (mx[l][c] - mn[l][c] > 24) return -1;
+            pal[l] |= (uint16_t)(((mx[l][c] + mn[l][c]) >> 4) << (c * 5));
+        }
+    }
+    return 0;
+}
+
 /* a color c slot that brings a texel's alpha into the color */
 static int reads_alpha(int c) {
     return c == G_CCMUX_COMBINED_ALPHA || c == G_CCMUX_TEXEL0_ALPHA || c == G_CCMUX_TEXEL1_ALPHA;
@@ -201,9 +298,12 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
 #ifdef BAKE_GREY
     /* I and IA texels: color depends on the intensity only and alpha on the alpha only, so the combiner runs once
      * per value (dust and smoke: a random color per particle, 11 bakes in one frame) */
-    int grey = mask != 3 && (d0.fmt == G_IM_FMT_I || d0.fmt == G_IM_FMT_IA) && !reads_alpha(c0) && !(two && reads_alpha(c1));
+    int grey = (d0.fmt == G_IM_FMT_I || d0.fmt == G_IM_FMT_IA) && !reads_alpha(c0) && !(two && reads_alpha(c1));
     static uint32_t lut[256];
-    if (grey) {
+    if (mask == 3 && d1.fmt != G_IM_FMT_I && d1.fmt != G_IM_FMT_IA) grey = 0;
+    if (grey && mask == 3) {
+        grey_bake2(st, two, &prog, rcp, &d0, &d1, ds, dt);
+    } else if (grey) {
         static uint8_t seen[256];
         const uint8_t *s = sRgba0;
         memset(seen, 0, sizeof seen);
@@ -245,14 +345,14 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     if (tex_has_partial_alpha(out, (int)n)) {
         uint16_t qpal[32];
 #ifdef BAKE_GREY
-        if (grey) { /* one palette entry per 5-bit intensity: no color search */
+        if (grey && mask != 3) { /* one palette entry per 5-bit intensity: no color search */
             memset(qpal, 0, sizeof qpal);
             for (uint32_t i = 0; i < n; i++) {
                 uint32_t w = o[i], l = s0[i] >> 3 & 31, a = w >> 29;
                 sIdx[i] = (uint8_t)(w >> 28 ? l | a << 5 : 0);
                 qpal[l] = (uint16_t)((w >> 3 & 31) | (w >> 11 & 31) << 5 | (w >> 19 & 31) << 10);
             }
-        } else
+        } else if (!grey || line_pal(out, n, sIdx, qpal))
 #endif
         if (tex_quant_a3i5(out, d0.width, d0.height, sIdx, qpal)) return bake_fail(st);
         uint8_t *dst = tex_cache_stage(st->tcache, 0);
