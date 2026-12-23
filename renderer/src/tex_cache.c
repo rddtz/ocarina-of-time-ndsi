@@ -2,6 +2,7 @@
  * VRAM is a ring; making room evicts what overlaps, except textures already
  * used this frame (their polygons are still to be rendered). */
 #include <string.h>
+#include <stddef.h>
 #include <stdio.h>
 #include "tex_cache.h"
 #include "tex_pack.h"
@@ -29,13 +30,18 @@ static void vram_defrag(TexCache *c) {
         int j = n++;
         for (; j > 0 && c->e[live[j - 1]].tex.vram_off > c->e[i].tex.vram_off; j--) live[j] = live[j - 1];
         live[j] = (uint16_t)i;
-        used += (c->e[i].bytes + 7) & ~7u;
     }
+    for (i = 0; i < n; i++) /* entries sharing their texels count once */
+        if (!i || c->e[live[i]].tex.vram_off != c->e[live[i - 1]].tex.vram_off) used += (c->e[live[i]].bytes + 7) & ~7u;
     if (used + c->short_bytes > c->vram_bytes) return; /* full */
     for (i = 0; i < n && c->e[live[i]].tex.vram_off <= end; i++) end = (c->e[live[i]].tex.vram_off + c->e[live[i]].bytes + 7) & ~7u;
     c->ring = end;
     for (; i < n; i++) {
         TexEntry *e = &c->e[live[i]];
+        if (i && !c->e[live[i - 1]].used && c->e[live[i - 1]].tex.vram_off == e->tex.vram_off) {
+            e->used = 0; /* shares the texels just dropped */
+            continue;
+        }
         if (e->tex.vram_off - end - drop >= c->short_bytes || drop + e->bytes > TEX_STAGE_BYTES / 2) break;
         drop += (e->bytes + 7) & ~7u;
         e->used = 0;
@@ -373,6 +379,7 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     e->bytes = p.bytes;
     e->pal_bytes = pal ? pal_bytes : 0;
     e->pal_hash = phash;
+    e->img_id = 0;
     e->last_frame = c->frame;
     e->used = 1;
     e->tex.vram_off = (uint32_t)off;
@@ -408,7 +415,7 @@ const GeTex *tex_cache_put(TexCache *c, const TexKey *k, const uint8_t *data, co
     TexEntry *e = 0;
     if (prev && prev >= &c->e[0].tex && prev <= &c->e[TEX_CACHE_ENTRIES - 1].tex) {
         TexEntry *o = &c->e[((const uint8_t *)prev - (const uint8_t *)&c->e[0].tex) / sizeof(TexEntry)];
-        if (&o->tex == prev && o->used && o->last_frame != c->frame && o->key.addr == k->addr &&
+        if (&o->tex == prev && o->used && !o->img_id && o->last_frame != c->frame && o->key.addr == k->addr &&
             o->key.fmt == k->fmt && o->bytes == p->bytes && o->pal_bytes == (pal ? pal_bytes : 0))
             e = o;
     }
@@ -435,6 +442,7 @@ const GeTex *tex_cache_put(TexCache *c, const TexKey *k, const uint8_t *data, co
     /* never shared: its palette changes with every rebuild. A hash left by the entry's previous texture made
      * that texture, loaded again, reuse this palette (tex_cache_get, pal_find): wrong colors and alpha */
     e->pal_hash = 0;
+    e->img_id = 0;
     e->last_frame = c->frame;
     e->used = 1;
     e->tex.format = p->format;
@@ -446,6 +454,47 @@ const GeTex *tex_cache_put(TexCache *c, const TexKey *k, const uint8_t *data, co
     else slot_insert(c, key_hash(k), (int)(e - c->e));
     c->be->tex_upload(c->be->ctx, e->tex.vram_off, data, p->bytes);
     if (pal && c->be->pal_upload) c->be->pal_upload(c->be->ctx, e->tex.pal_off, pal, pal_bytes);
+    c->stats.uploads++;
+    return &e->tex;
+}
+
+static const TexEntry *image_find(const TexCache *c, const uint8_t *addr, uint32_t img_id) {
+    for (int i = 0; i < TEX_CACHE_ENTRIES; i++)
+        if (c->e[i].img_id == img_id && c->e[i].used && c->e[i].key.addr == addr) return &c->e[i];
+    return 0;
+}
+
+void tex_cache_set_image(const GeTex *t, uint32_t img_id) {
+    ((TexEntry *)(uintptr_t)((const uint8_t *)t - offsetof(TexEntry, tex)))->img_id = img_id;
+}
+
+int tex_cache_has_image(const TexCache *c, const uint8_t *addr, uint32_t img_id) {
+    return image_find(c, addr, img_id) != 0;
+}
+
+const GeTex *tex_cache_put_pal(TexCache *c, const TexKey *k, uint32_t img_id, const uint16_t *pal, uint32_t pal_bytes,
+                               const GeTex *prev) {
+    const TexEntry *img = image_find(c, k->addr, img_id);
+    if (!img) return 0;
+    TexEntry n = *img; /* a copy: the room for the palette may cost that entry its own, the texels stay */
+    TexEntry *e = 0;
+    if (prev) {
+        TexEntry *o = (TexEntry *)(uintptr_t)((const uint8_t *)prev - offsetof(TexEntry, tex));
+        if (o->used && o->img_id == img_id && o->last_frame != c->frame && o->key.addr == k->addr && o->pal_bytes == pal_bytes)
+            e = o, n = *o;
+    }
+    if (!e) {
+        e = free_entry(c);
+        int64_t poff = e ? pal_alloc(c, pal_bytes) : -1;
+        if (poff < 0) return 0;
+        n.tex.pal_off = (uint32_t)poff;
+    }
+    n.key = *k, n.gen = ++c->gen, n.pal_bytes = pal_bytes, n.pal_hash = 0, n.last_frame = c->frame, n.used = 1;
+    *e = n;
+    log_use(c, e);
+    if (++c->inserts > TEX_HASH_SLOTS / 2 - TEX_CACHE_ENTRIES) slot_rebuild(c);
+    else slot_insert(c, key_hash(k), (int)(e - c->e));
+    if (c->be->pal_upload) c->be->pal_upload(c->be->ctx, e->tex.pal_off, pal, pal_bytes);
     c->stats.uploads++;
     return &e->tex;
 }

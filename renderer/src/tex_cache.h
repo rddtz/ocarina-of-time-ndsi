@@ -27,6 +27,7 @@ typedef struct {
     uint32_t bytes;
     uint32_t pal_bytes; /* 0: no palette of its own */
     uint32_t pal_hash; /* palette content hash: identical palettes share one VRAM slot */
+    uint32_t img_id; /* not 0: its texels may be shared by entries with other palettes (tex_cache_put_pal) */
     uint32_t last_frame;
     uint32_t gen; /* changes whenever the entry is filled or invalidated (geo_cache.c checks its blocks' textures) */
     uint8_t used;
@@ -80,5 +81,13 @@ const GeTex *tex_cache_find(TexCache *c, const TexKey *k);
 uint8_t *tex_cache_stage(TexCache *c, uint32_t bytes); /* staging for the data and palette; NULL: full */
 const GeTex *tex_cache_put(TexCache *c, const TexKey *k, const uint8_t *data, const TexPacked *p,
                            const uint16_t *pal, uint32_t pal_bytes, const GeTex *prev);
+
+/* One image, several palettes: tex_cache_set_image names the texels of t (from tex_cache_put), and while an entry has
+ * them tex_cache_put_pal makes a texture of the same texels with another palette (staged, 0: no such image or no room).
+ * prev: the texture this one replaces, as in tex_cache_put. */
+void tex_cache_set_image(const GeTex *t, uint32_t img_id);
+int tex_cache_has_image(const TexCache *c, const uint8_t *addr, uint32_t img_id);
+const GeTex *tex_cache_put_pal(TexCache *c, const TexKey *k, uint32_t img_id, const uint16_t *pal, uint32_t pal_bytes,
+                               const GeTex *prev);
 
 #endif

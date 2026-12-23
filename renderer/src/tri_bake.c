@@ -48,6 +48,16 @@ static struct {
 } sPrev[PREV_SLOTS];
 static int sPrevNext;
 
+static int prev_slot(const uint8_t *addr) {
+    int slot = 0;
+    while (slot < PREV_SLOTS && sPrev[slot].addr != addr) slot++;
+    if (slot == PREV_SLOTS) {
+        slot = sPrevNext, sPrevNext = (sPrevNext + 1) & (PREV_SLOTS - 1);
+        sPrev[slot].addr = addr, sPrev[slot].tex = 0;
+    }
+    return slot;
+}
+
 static uint32_t fnv(uint32_t h, uint32_t v) {
     return (h ^ v) * 16777619u;
 }
@@ -180,6 +190,14 @@ static int line_pal(const uint8_t *px, uint32_t n, uint8_t *idx, uint16_t pal[32
     return 0;
 }
 
+/* the 32 colors of a grey texture: its texels hold the intensity's 5 high bits */
+static void grey_pal(CcProg *prog, const uint32_t rcp[4], uint16_t pal[32]) {
+    for (uint32_t l = 0; l < 32; l++) {
+        uint32_t t = (l << 3 | l >> 2) * 0x01010101u, w = scaled(cc_run_tex(prog, 0xFFFFFFFFu, t, t), t, rcp);
+        pal[l] = (uint16_t)((w >> 3 & 31) | (w >> 11 & 31) << 5 | (w >> 19 & 31) << 10);
+    }
+}
+
 /* a color c slot that brings a texel's alpha into the color */
 static int reads_alpha(int c) {
     return c == G_CCMUX_COMBINED_ALPHA || c == G_CCMUX_TEXEL0_ALPHA || c == G_CCMUX_TEXEL1_ALPHA;
@@ -272,6 +290,40 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
                  st->env[2], st->env[3]);
         dsi_print(b);
     }
+    /* per channel: texel' = f(t) * 255 / f(1), as 16.16 reciprocals */
+    uint32_t white = 0xFFFFFFFFu;
+    uint32_t den = cc_run_tex(&prog, white, white, white);
+    uint32_t rcp[4];
+    for (int c = 0; c < 4; c++) {
+        uint32_t dc = (den >> (c * 8)) & 0xFF;
+        rcp[c] = dc ? (255u << 16) / dc + 1 : 0;
+    }
+#ifdef BAKE_GREY
+    /* I and IA texels: color depends on the intensity only and alpha on the alpha only, so the combiner runs once
+     * per value */
+    int grey = (d0.fmt == G_IM_FMT_I || d0.fmt == G_IM_FMT_IA) && !reads_alpha(c0) && !(two && reads_alpha(c1));
+    if (mask == 3 && d1.fmt != G_IM_FMT_I && d1.fmt != G_IM_FMT_IA) grey = 0;
+    /* the same texels in another color (dust and smoke: a random one per particle): only a palette. img: all the
+     * texels depend on besides the address, the color constants only through an alpha that is baked */
+    uint32_t img = fnv(fnv(2166136261u, (uint32_t)opaque << 8 | (uint32_t)(need & 2)), (uint32_t)k.w << 16 | k.h);
+    img = fnv(fnv(img, (uint32_t)k.line << 8 | k.siz), (uint32_t)(k.cms | k.cmt << 8 | k.masks << 16 | k.maskt << 24));
+    if (need & 2) {
+        img = fnv(fnv(img, (uint32_t)(st->combine >> 32)), (uint32_t)st->combine);
+        img = fnv(img, (uint32_t)(st->prim[3] | st->env[3] << 8 | st->prim_lod << 16 | (two != 0) << 24));
+    }
+    img |= 1;
+    if (grey && mask != 3 && tex_cache_has_image(st->tcache, k.addr, img)) {
+        uint16_t *pal = (uint16_t *)(void *)tex_cache_stage(st->tcache, 32 * sizeof *pal);
+        int s = prev_slot(k.addr);
+        const GeTex *t = 0;
+        if (pal) grey_pal(&prog, rcp, pal), t = tex_cache_put_pal(st->tcache, &k, img, pal, 32 * sizeof *pal, sPrev[s].tex);
+        if (t) {
+            sPrev[s].tex = t;
+            sStat[1]++;
+            return t;
+        }
+    }
+#endif
     if (sBudgetFrame != st->tcache->frame) sBudgetFrame = st->tcache->frame, sBudgetUsed = 0;
     if (sBudgetUsed + n > BAKE_BUDGET_TEXELS) {
         sStat[3]++;
@@ -287,20 +339,8 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     tri_bake_dbg[3] = (unsigned)d0.width << 16 | (unsigned)d0.height | (unsigned)mask << 12, tri_bake_dbg[4] = (unsigned)(uintptr_t)d0.addr;
     memcpy(&tri_bake_dbg[5], st->prim, 4), memcpy(&tri_bake_dbg[6], st->env, 4);
 
-    /* per channel: texel' = f(t) * 255 / f(1), as 16.16 reciprocals */
-    uint32_t white = 0xFFFFFFFFu;
-    uint32_t den = cc_run_tex(&prog, white, white, white);
-    uint32_t rcp[4];
-    for (int c = 0; c < 4; c++) {
-        uint32_t dc = (den >> (c * 8)) & 0xFF;
-        rcp[c] = dc ? (255u << 16) / dc + 1 : 0;
-    }
 #ifdef BAKE_GREY
-    /* I and IA texels: color depends on the intensity only and alpha on the alpha only, so the combiner runs once
-     * per value (dust and smoke: a random color per particle, 11 bakes in one frame) */
-    int grey = (d0.fmt == G_IM_FMT_I || d0.fmt == G_IM_FMT_IA) && !reads_alpha(c0) && !(two && reads_alpha(c1));
     static uint32_t lut[256];
-    if (mask == 3 && d1.fmt != G_IM_FMT_I && d1.fmt != G_IM_FMT_IA) grey = 0;
     if (grey && mask == 3) {
         grey_bake2(st, two, &prog, rcp, &d0, &d1, ds, dt);
     } else if (grey) {
@@ -331,12 +371,7 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
         else if (opaque == 2) o[i] = (o[i] & 0x00FFFFFFu) | ((o[i] >> 31) ? 0xFF000000u : 0); /* cutout */
     }
 
-    int slot = 0;
-    while (slot < PREV_SLOTS && sPrev[slot].addr != d0.addr) slot++;
-    if (slot == PREV_SLOTS) {
-        slot = sPrevNext, sPrevNext = (sPrevNext + 1) & (PREV_SLOTS - 1);
-        sPrev[slot].addr = d0.addr, sPrev[slot].tex = 0;
-    }
+    int slot = prev_slot(d0.addr);
 
     TexPacked p;
     uint16_t *pal = 0;
@@ -346,12 +381,8 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
         uint16_t qpal[32];
 #ifdef BAKE_GREY
         if (grey && mask != 3) { /* one palette entry per 5-bit intensity: no color search */
-            memset(qpal, 0, sizeof qpal);
-            for (uint32_t i = 0; i < n; i++) {
-                uint32_t w = o[i], l = s0[i] >> 3 & 31, a = w >> 29;
-                sIdx[i] = (uint8_t)(w >> 28 ? l | a << 5 : 0);
-                qpal[l] = (uint16_t)((w >> 3 & 31) | (w >> 11 & 31) << 5 | (w >> 19 & 31) << 10);
-            }
+            grey_pal(&prog, rcp, qpal);
+            for (uint32_t i = 0; i < n; i++) sIdx[i] = (uint8_t)(o[i] >> 28 ? (s0[i] >> 3 & 31) | o[i] >> 29 << 5 : 0);
         } else if (!grey || line_pal(out, n, sIdx, qpal))
 #endif
         if (tex_quant_a3i5(out, d0.width, d0.height, sIdx, qpal)) return bake_fail(st);
@@ -370,6 +401,9 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
         GeTex *m = (GeTex *)t;
         m->repeat_s = !(d0.cms & G_TX_CLAMP) && d0.masks, m->repeat_t = !(d0.cmt & G_TX_CLAMP) && d0.maskt;
         m->mirror_s = (d0.cms & G_TX_MIRROR) && d0.masks, m->mirror_t = (d0.cmt & G_TX_MIRROR) && d0.maskt;
+#ifdef BAKE_GREY
+        if (grey && mask != 3) tex_cache_set_image(t, img);
+#endif
         sStat[0] += n, sStat[1]++;
         return t;
     }
