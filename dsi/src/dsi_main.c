@@ -11,12 +11,17 @@
 static const char *const kRomPaths[] = {"nitro:/oot/oot_dsi.vrom", "sd:/oot/oot_dsi.vrom", "fat:/oot/oot_dsi.vrom"};
 
 /* Settings: the 3DS port's settings.txt mechanism (game/port/src/3ds_main.c, "key=value" lines), on the SD card
- * next to the asset image. Only frameskip=0/1 so far (dsi_gfx.c); a missing file keeps the defaults.
+ * next to the asset image. frameskip=0/1 (dsi_gfx.c), fps=0/1 (updates per second and CPU ms per update, under the
+ * rupees on the bottom screen); a missing file keeps the defaults.
  * DSI_FRAMESKIP=1 (GAME_EXTRA/NDS_EXTRA) builds a ROM with frame skip on by default. */
 #ifndef DSI_FRAMESKIP
 #define DSI_FRAMESKIP 0
 #endif
 int gDsiFrameSkip = DSI_FRAMESKIP;
+#ifndef DSI_SHOW_FPS
+#define DSI_SHOW_FPS 0
+#endif
+int gDsiShowFps = DSI_SHOW_FPS;
 static const char *const kSettingsPaths[] = {"sd:/oot/settings.txt", "fat:/oot/settings.txt"};
 
 static void load_settings(void) {
@@ -26,6 +31,7 @@ static void load_settings(void) {
         if (!f) continue;
         while (fgets(line, sizeof line, f)) {
             if (!strncmp(line, "frameskip=", 10)) gDsiFrameSkip = atoi(line + 10) != 0;
+            if (!strncmp(line, "fps=", 4)) gDsiShowFps = atoi(line + 4) != 0;
         }
         fclose(f);
         return;

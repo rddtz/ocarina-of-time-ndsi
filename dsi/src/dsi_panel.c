@@ -374,6 +374,8 @@ static void TextInk(const char* s, int* x0, int* x1, int* y0, int* y1) {
 }
 
 /* rupees and small keys: icon + number centered in the left column (its pads' centre, x 32) */
+char gDsiFpsText[12]; /* dsi_gfx.c, with fps=1 in settings.txt */
+static char sShownFps[12];
 static void DrawCounters(void) {
     char buf[16];
     int x0, x1, y0, y1, left;
@@ -400,6 +402,8 @@ static void DrawCounters(void) {
         FillRect(left + 5, 102, 3, 2, PRGB(210, 210, 220));
         DrawText(left + 12 - x0, 88 + (16 - (y1 - y0 + 1)) / 2 - y0, buf, COL_TEXT);
     }
+    strcpy(sShownFps, gDsiFpsText);
+    DrawText(4, 104, sShownFps, COL_TEXT);
     Dirty(0, 60, 64, 52);
 }
 
@@ -975,7 +979,7 @@ unsigned short dsi_panel_poll(void) {
             DrawPad(P_VIEW);
         }
     }
-    if (now.rupees != sShown.rupees || now.keys != sShown.keys) {
+    if (now.rupees != sShown.rupees || now.keys != sShown.keys || strcmp(gDsiFpsText, sShownFps)) {
         sShown.rupees = now.rupees, sShown.keys = now.keys;
         DrawCounters();
     }

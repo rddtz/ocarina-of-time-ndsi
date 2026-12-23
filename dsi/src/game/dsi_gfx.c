@@ -31,6 +31,26 @@ static int sBehindVbl, sSkippedLast;
 static u32 sPumpCycles; /* bus cycles of the audio updates: driver and mixer, for the stats */
 static unsigned sDrawn; /* updates drawn, for the stats */
 
+/* settings.txt fps=1: every 20 updates, updates per second and the CPU's ms per update (logic, audio, render; no
+ * waits) for the bottom screen (dsi_panel.c) */
+extern int gDsiShowFps;
+extern char gDsiFpsText[12];
+extern int siprintf(char *s, const char *fmt, ...);
+static void show_fps(u32 busy) {
+    static u32 sBusy;
+    static unsigned sN, sVbl;
+    unsigned now;
+    sBusy += busy;
+    if (++sN < 20) return;
+    now = dsi_vblank_count();
+    if (now != sVbl) {
+        unsigned fps10 = sN * 5983 / ((now - sVbl) * 10);
+        siprintf(gDsiFpsText, "%u.%u %u", fps10 / 10, fps10 % 10, (unsigned)(sBusy / sN / 46875));
+    }
+    sBusy = sN = 0;
+    sVbl = now;
+}
+
 #ifdef DSI_DIAG /* hardware test builds: where the ARM9 is (dsi_platform.c dsi_diag_vblank) */
 extern volatile unsigned char gDsiStage;
 extern volatile unsigned gDsiDiagFrames;
@@ -71,6 +91,7 @@ void PortGfx_RunTask(OSTask *task) {
     {
         static u64 sLastEnd;
         u64 t0 = osGetTime();
+        u32 busy = sLastEnd ? (u32)(t0 - sLastEnd) : 0;
         int rate = update_rate(), skip;
         if (sLastEnd) sGameTicks += (u32)(t0 - sLastEnd);
         if (rate < 1) rate = 1;
@@ -89,6 +110,7 @@ void PortGfx_RunTask(OSTask *task) {
             DSI_STAGE(30);
             gfx_run((union Gfx *)task->t.data_ptr);
             sRenderTicks += (u32)(osGetTime() - t0);
+            busy += (u32)(osGetTime() - t0);
             DSI_STAGE(40);
             gfx_end_frame(); /* waits for VBlank */
             sDrawn++;
@@ -111,6 +133,7 @@ void PortGfx_RunTask(OSTask *task) {
             sBehindVbl = 0;
         }
         DSI_STAGE(70);
+        if (gDsiShowFps) show_fps(busy);
         sLastEnd = osGetTime();
     }
     {
