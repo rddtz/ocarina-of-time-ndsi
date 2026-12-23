@@ -46,6 +46,7 @@ typedef struct TexCache {
     uint32_t ring;       /* next VRAM offset */
     uint32_t pal_ring;   /* next palette VRAM offset */
     uint32_t vram_bytes; /* texture VRAM size in use */
+    uint32_t short_bytes; /* the smallest texture of this frame that found no room in it, 0: none */
     uint32_t frame;
     uint32_t stage_used;
     TexCacheStats stats;

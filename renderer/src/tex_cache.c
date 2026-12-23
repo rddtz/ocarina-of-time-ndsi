@@ -17,12 +17,39 @@ void tex_cache_init(TexCache *c, const GeBackend *be) {
     memset(c->slot, 0xFF, sizeof(c->slot));
 }
 
+/* A texture of the last frame found no room (short_bytes, the smallest one) though the gaps between the others add up
+ * to it: pack them, a run per frame. The textures after the first gap are dropped and load again next to each other,
+ * which moves the gap up to the next ones, until the missing texture fits or no gap is left. */
+static void vram_defrag(TexCache *c) {
+    static uint16_t live[TEX_CACHE_ENTRIES];
+    int n = 0, i;
+    uint32_t used = 0, end = 0, drop = 0;
+    for (i = 0; i < TEX_CACHE_ENTRIES; i++) {
+        if (!c->e[i].used || c->e[i].last_frame != c->frame) continue;
+        int j = n++;
+        for (; j > 0 && c->e[live[j - 1]].tex.vram_off > c->e[i].tex.vram_off; j--) live[j] = live[j - 1];
+        live[j] = (uint16_t)i;
+        used += (c->e[i].bytes + 7) & ~7u;
+    }
+    if (used + c->short_bytes > c->vram_bytes) return; /* full */
+    for (i = 0; i < n && c->e[live[i]].tex.vram_off <= end; i++) end = (c->e[live[i]].tex.vram_off + c->e[live[i]].bytes + 7) & ~7u;
+    c->ring = end;
+    for (; i < n; i++) {
+        TexEntry *e = &c->e[live[i]];
+        if (e->tex.vram_off - end - drop >= c->short_bytes || drop + e->bytes > TEX_STAGE_BYTES / 2) break;
+        drop += (e->bytes + 7) & ~7u;
+        e->used = 0;
+    }
+}
+
 uint32_t tex_cache_ws_peak; /* debug: largest texture VRAM working set of one frame (bytes) */
 void tex_cache_begin_frame(TexCache *c) {
     uint32_t ws = 0;
     for (int i = 0; i < TEX_CACHE_ENTRIES; i++)
         if (c->e[i].used && c->e[i].last_frame == c->frame) ws += c->e[i].bytes;
     if (ws > tex_cache_ws_peak) tex_cache_ws_peak = ws;
+    if (c->short_bytes) vram_defrag(c);
+    c->short_bytes = 0;
     c->frame++;
     c->stage_used = 0;
 }
@@ -335,6 +362,7 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
         c->degraded++, c->stats.fails++, c->stats.fail_vram++;
         if (!e) c->stats.fail_entry++;
         else if (off >= 0) c->stats.fail_pal++;
+        else if (!c->short_bytes || p.bytes < c->short_bytes) c->short_bytes = p.bytes;
         log_miss(d, "FAIL vram", c->stage_used);
         return 0;
     }
@@ -393,6 +421,7 @@ const GeTex *tex_cache_put(TexCache *c, const TexKey *k, const uint8_t *data, co
             c->degraded++, c->stats.fails++, c->stats.fail_vram++;
             if (!e) c->stats.fail_entry++;
             else if (off >= 0) c->stats.fail_pal++;
+            else if (!c->short_bytes || p->bytes < c->short_bytes) c->short_bytes = p->bytes;
             return 0;
         }
         e->tex.vram_off = (uint32_t)off;
