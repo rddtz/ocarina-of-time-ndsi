@@ -861,6 +861,22 @@ static void rec_triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx 
         int i = d < sizeof st->vtx && d % sizeof(RspVtx) == 0 ? (int)(d / sizeof(RspVtx)) : R.prev[k];
         R.prev[k] = i;
         const RecVtx *rv = &R.v[i];
+#ifdef FADE_BANDS
+        RecVtx cut;
+        if (v[k] >= rsp_fade_v && v[k] < rsp_fade_v + 5) { /* a vertex made by rsp_fade_tri, its color final */
+            cut = R.v[rsp_fade_src[0]];
+            for (int j = 0; j < 3; j++) { /* one matrix, positions as loaded (not rebased) */
+                const RecVtx *o = &R.v[rsp_fade_src[j]];
+                const GeVtx *g = &st->vtx[rsp_fade_src[j]].shaded;
+                if (o->lit || o->mtx != cut.mtx || o->x != g->x || o->y != g->y || o->z != g->z) {
+                    kill();
+                    return;
+                }
+            }
+            cut.x = v[k]->x, cut.y = v[k]->y, cut.z = v[k]->z;
+            rv = &cut;
+        }
+#endif
         if (rv->mtx != R.cur_mtx) {
             cmd1(GX_MTX_RESTORE, rv->mtx + 1u);
             R.cur_mtx = rv->mtx, R.last_col_kind = 0;

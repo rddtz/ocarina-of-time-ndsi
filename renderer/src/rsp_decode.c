@@ -629,6 +629,12 @@ RSP_COLD static void rsp_pick_drops(RspState *st, uint32_t a, uint32_t b, uint32
 #else
 #define TRI_FAST 0
 #endif
+/* the vertices' alphas differ: not one polygon alpha */
+#ifdef FADE_BANDS
+#define ALPHA_FADE(p, q, r) ((((p)->a ^ (q)->a) | ((p)->a ^ (r)->a)) >> 3)
+#else
+#define ALPHA_FADE(p, q, r) 0
+#endif
 static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     a >>= 1, b >>= 1, c >>= 1; /* F3DEX2 indices are stored doubled */
     if (a >= RSP_VTX_MAX || b >= RSP_VTX_MAX || c >= RSP_VTX_MAX) {
@@ -644,8 +650,8 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
      * polygon alpha): the checks and flushes below would give the same answers and send nothing */
     if (TRI_FAST && st->tri_fast) {
         const GeVtx *va = shaded(st, a);
-        if (st->tri_fast == 1 || (va->a >> 3) + 2 == st->tri_fast) { /* translucent: the same polygon alpha */
-            const GeVtx *vb = shaded(st, b), *vc = shaded(st, c);
+        const GeVtx *vb = shaded(st, b), *vc = shaded(st, c);
+        if (st->tri_fast == 1 || ((va->a >> 3) + 2 == st->tri_fast && !ALPHA_FADE(va, vb, vc))) { /* translucent: the same polygon alpha */
             st->cnt.tris++;
             st->be->triangle(st->be->ctx, va, vb, vc);
             return;
@@ -676,10 +682,18 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     const GeVtx *va = shaded(st, a);
     /* N64: only a blending render mode (FORCE_BL) makes the combiner alpha a transparency; otherwise the
      * surface is opaque, and with G_FOG the shade alpha is the fog factor anyway */
+    const GeVtx *vb = shaded(st, b), *vc = shaded(st, c);
     int alpha31 = blend_uses_alpha(st) ? va->a >> 3 : 31;
+#ifdef FADE_BANDS
+    if (blend_uses_alpha(st) && ALPHA_FADE(va, vb, vc) && !(st->geometry_mode & G_FOG)) {
+        flush_model(st);
+        flush_depth(st);
+        rsp_fade_tri(st, a, b, c, cull_mode(st->geometry_mode));
+        return;
+    }
+#endif
     if (!alpha31) { SEG6_DROP(2); return; } /* DS alpha 0 draws wireframe; the N64 polygon is invisible */
     SEG6_DROP(3);
-    const GeVtx *vb = shaded(st, b), *vc = shaded(st, c);
     flush_model(st);
     flush_depth(st);
     flush_poly(st, alpha31, flush_fog(st));

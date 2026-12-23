@@ -71,6 +71,11 @@ BAKE_GREY ?= 1
 ifeq ($(BAKE_GREY),1)
 NDS_CFLAGS  += -DBAKE_GREY
 endif
+# FADE_BANDS=1 (default): translucent triangles whose vertices differ in alpha are cut into bands of one alpha
+FADE_BANDS ?= 1
+ifeq ($(FADE_BANDS),1)
+NDS_CFLAGS  += -DFADE_BANDS
+endif
 # DECAL_DIRECT=1 (default): decals drawn through one scaled matrix instead of CPU clip coordinates per triangle
 DECAL_DIRECT ?= 1
 ifeq ($(DECAL_DIRECT),1)

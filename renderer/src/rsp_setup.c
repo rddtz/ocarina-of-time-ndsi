@@ -2,6 +2,7 @@
 #include <string.h>
 #include "rsp_decode.h"
 #include "rsp_priv.h"
+#include "geo_cache.h"
 #ifdef SKY_DIRECT
 #include "ge_nds.h"
 #endif
@@ -86,3 +87,76 @@ void rsp_sky_end(RspState *st) {
 #endif
     st->depth_mode_sent = -1;
 }
+
+#ifdef FADE_BANDS
+/* The DS has one alpha per polygon, the N64 one per vertex (foam and water edges, light beams, barriers). The
+ * triangle is cut where the alpha crosses multiples of FADE_STEP, each piece drawn with the alpha of its middle.
+ * The cuts depend on the edge only, so neighbours meet at the same points. */
+#define FADE_STEP 32
+GeVtx rsp_fade_v[5];
+uint32_t rsp_fade_src[3];
+
+static void fade_cut(const GeVtx *p, const GeVtx *q, int t, GeVtx *o) {
+    int d = q->a - p->a, f;
+    if (d <= 0 || t <= p->a) {
+        *o = *p;
+        return;
+    }
+    if (t >= q->a) {
+        *o = *q;
+        return;
+    }
+    f = ((t - p->a) << 12) / d;
+#define MIX(m) o->m = (__typeof__(o->m))(p->m + (((q->m - p->m) * f + 2048) >> 12))
+    MIX(x), MIX(y), MIX(z), MIX(s), MIX(t), MIX(r), MIX(g), MIX(b);
+#undef MIX
+    o->a = (uint8_t)t;
+}
+
+void rsp_fade_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c, int cull) {
+    const GeVtx *lo = &st->vtx[a].shaded, *mid = &st->vtx[b].shaded, *hi = &st->vtx[c].shaded, *x;
+    int flip = 0;
+#ifdef GEO_CACHE
+    if (st->geo_rec && (st->geometry_mode & G_LIGHTING)) geo_rec_abort();
+#endif
+    /* by rising alpha; an odd number of swaps turns the winding */
+    if (lo->a > mid->a) x = lo, lo = mid, mid = x, flip ^= 1;
+    if (mid->a > hi->a) x = mid, mid = hi, hi = x, flip ^= 1;
+    if (lo->a > mid->a) x = lo, lo = mid, mid = x, flip ^= 1;
+    rsp_fade_src[0] = a, rsp_fade_src[1] = b, rsp_fade_src[2] = c;
+    if (st->be->set_poly_fog) st->be->set_poly_fog(st->be->ctx, 0);
+    for (int t0 = lo->a; t0 < hi->a;) {
+        int t1 = (t0 / FADE_STEP + 1) * FADE_STEP, n = 0, al;
+        GeVtx *v = rsp_fade_v;
+        if (t1 > hi->a) t1 = hi->a;
+        al = (t0 + t1) >> 4;
+        if (al) {
+            /* the band's corners in the order lo, mid, hi: along lo-mid-hi, back along lo-hi */
+            if (t0 == lo->a) {
+                v[n++] = *lo;
+                if (mid->a == lo->a) v[n++] = *mid;
+            } else {
+                fade_cut(lo, hi, t0, &v[n++]);
+                if (t0 < mid->a) fade_cut(lo, mid, t0, &v[n++]);
+                else fade_cut(mid, hi, t0, &v[n++]);
+            }
+            if (mid->a > t0 && mid->a < t1) v[n++] = *mid;
+            if (t1 == hi->a) {
+                if (mid->a == hi->a) v[n++] = *mid;
+                v[n++] = *hi;
+            } else {
+                if (t1 <= mid->a) fade_cut(lo, mid, t1, &v[n++]);
+                else fade_cut(mid, hi, t1, &v[n++]);
+                fade_cut(lo, hi, t1, &v[n++]);
+            }
+            st->be->set_poly(st->be->ctx, cull, al > 31 ? 31 : al);
+            for (int i = 1; i + 1 < n; i++) {
+                st->cnt.tris++;
+                st->be->triangle(st->be->ctx, &v[0], &v[flip ? i + 1 : i], &v[flip ? i : i + 1]);
+            }
+        }
+        t0 = t1;
+    }
+    st->poly_sent = -1, st->tri_fast = 0;
+}
+#endif

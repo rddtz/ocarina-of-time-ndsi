@@ -33,6 +33,11 @@
 #define DEPTH_FAR_LAYERS 256
 int32_t rsp_next_layer(RspState *st); /* depth of the next no-z layer (rects, 2D) */
 int32_t rsp_noz_depth(RspState *st, int *mode);
+/* a triangle whose vertices differ in alpha, drawn as bands of one alpha each (rsp_setup.c). rsp_fade_v: their
+ * vertices, outside st->vtx; rsp_fade_src: the triangle's vertex slots (obj_cache.c: their matrix) */
+void rsp_fade_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c, int cull);
+extern GeVtx rsp_fade_v[5];
+extern uint32_t rsp_fade_src[3];
 void rsp_sky_end(RspState *st);
 void rsp_bind_tile(RspState *st, int tile, int want);
 /* rsp_rect.c: G_FILLRECT (tile < 0), G_TEXRECT, G_TEXRECTFLIP */
