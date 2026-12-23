@@ -203,8 +203,6 @@ unsigned short PortInput_GetPad(signed char *outX, signed char *outY) {
             x = y = 0;
         }
     }
-    if (outX) *outX = x;
-    if (outY) *outY = y;
     if (k & KEY_A) b |= 0x8000;      /* A */
     if (k & KEY_B) b |= 0x4000;      /* B */
     if (k & KEY_L) b |= 0x2000;      /* Z */
@@ -223,7 +221,11 @@ unsigned short PortInput_GetPad(signed char *outX, signed char *outY) {
 #ifdef DSI_SLOW
         gDsiSlow[5] += prof_clock() - t0;
 #endif
+        extern int dsi_panel_stick(signed char *x, signed char *y);
+        dsi_panel_stick(&x, &y); /* the panel's stick, while touched, goes before the D-pad */
     }
+    if (outX) *outX = x;
+    if (outY) *outY = y;
     return b;
 }
 

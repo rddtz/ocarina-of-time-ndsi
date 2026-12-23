@@ -1,6 +1,6 @@
 /* Touch panel on the DSi bottom screen: the 3DS port's panel (game/port/src/3ds_main.c, "PORT (2026-09-30): touch
  * panel on the bottom screen"; docs/3ds-touch-panel.md), copied with its layout, look and behaviour.
- *   left:   VIEW (C-up: first person / Navi), rupees, small keys, SCREEN (inert on DSi: always 4:3), HUD, OCARINA
+ *   left:   VIEW (C-up: first person / Navi), rupees, small keys, STICK (touch stick on / off), HUD, OCARINA
  *   centre: hearts + magic, the minimap (software-drawn from gPortMinimap, port_minimap.h),
  *           tabs GEAR / MAP / ITEMS (START straight to that pause page)
  *   right:  C-left (Y), C-down (I), C-right (X) with live item icons + ammo, BOOTS (cycles owned boots)
@@ -8,7 +8,8 @@
  * - The 3DS drawing code paints a 320x240 RGB565 off-screen buffer (row-major here). Only the sub engine's banks H+I
  *   (48K) are free (A-D hold textures), so the screen is a 256x192 8-bit bitmap: changed 5x5 source blocks are
  *   downscaled (area filter) to 4x4 and mapped to a fixed palette (6x6x6 cube + 40 greys, ordered dither).
- * - Touches are mapped 256x192 -> 320x240. No settings file (SCREEN/HUD are not saved), no New 3DS ZL/ZR tags.
+ * - Touches are mapped 256x192 -> 320x240. No settings file (STICK/HUD are not saved), no New 3DS ZL/ZR tags.
+ * - The 3DS's SCREEN pad (always 4:3 here) is the STICK switch: while on, a touch on the map is an analog stick.
  * Everything redraws only when it changes, as on the 3DS. */
 #include <nds.h>
 #include <math.h>
@@ -18,7 +19,6 @@
 #include "port_minimap.h"
 
 extern const unsigned char* Port_GetItemIcon(int itemId);
-extern int gPortWidescreen;
 extern int gPortInCutscene;     /* z_play.c: a cutscene is running (the panel goes black) */
 extern unsigned gPortPlaySerial; /* z_play.c: counts gameplay frames (stale = title screen, file select: black too) */
 
@@ -52,7 +52,7 @@ static void Dirty(int x, int y, int w, int h) {
 #define PANEL_ITEM_OCARINA_OF_TIME 0x08
 #define PANEL_ITEM_BOOTS_KOKIRI    0x44
 
-enum { P_VIEW, P_SCREEN, P_HUD, P_OCARINA, P_CLEFT, P_CDOWN, P_CRIGHT, P_BOOTS, P_GEAR, P_MAP, P_ITEMS, P_COUNT };
+enum { P_VIEW, P_STICK, P_HUD, P_OCARINA, P_CLEFT, P_CDOWN, P_CRIGHT, P_BOOTS, P_GEAR, P_MAP, P_ITEMS, P_COUNT };
 typedef struct {
     s16 x, y, w, h;
     const char* label;
@@ -62,7 +62,7 @@ typedef struct {
 } PanelPad;
 static const PanelPad sPads[P_COUNT] = {
     { 4, 4, 56, 52, "VIEW", BTN_CUP_, -1, 0, 0, 0 },
-    { 4, 112, 56, 34, "SCREEN", 0, -1, 0, 0, 0 },
+    { 4, 112, 56, 34, "STICK", 0, -1, 0, 0, 0 },
     { 4, 148, 56, 32, "HUD", 0, -1, 0, 0, 0 },
     { 4, 184, 56, 52, "OCARINA", 0, -1, 0, 0, 0 },
     { 260, 4, 56, 56, "Y", BTN_CLEFT_, -1, 0, 0, 0 },
@@ -232,6 +232,7 @@ static void DrawIcon(int x, int y, const u8* rgba, int size, int dim) {
 
 /* ---- panel state (what is on screen) ---- */
 static int sHeldPad = -1;
+static int sStickOn; /* the STICK switch */
 static PortHudInfo sShown;
 static int sShownIconsOk = -1, sShownNavi, sShownHud = -1;
 static int sNaviPulse; /* the NAVI pad's phase while Navi calls (1: green) */
@@ -320,10 +321,9 @@ static void DrawPad(int i) {
             }
         }
         DrawTextC(cx, p->y + p->h - 13, "VIEW", COL_TEXT);
-    } else if (i == P_SCREEN) {
-        /* DSi: inert, the screen is always 4:3 (the pad stays for the 3DS layout) */
-        DrawTextC(cx, p->y + 6, "SCREEN", COL_TEXT);
-        DrawTextC(cx, p->y + 19, gPortWidescreen ? "WIDE" : "4:3", PRGB(255, 230, 120));
+    } else if (i == P_STICK) {
+        DrawTextC(cx, p->y + 6, "STICK", COL_TEXT); /* the touch stick (StickTouch) */
+        DrawTextC(cx, p->y + 19, sStickOn ? "ON" : "OFF", PRGB(255, 230, 120));
     } else if (i == P_HUD) {
         DrawTextC(cx, p->y + 5, "HUD", COL_TEXT); /* the HUD on the top screen */
         DrawTextC(cx, p->y + 18, gPortHudTop ? "ON" : "OFF", PRGB(255, 230, 120));
@@ -915,6 +915,29 @@ void dsi_panel_scan(void) {
     sScanTouch = now;
 }
 
+/* The touch stick: a touch that starts on the map (STICK on) is a stick centred where it landed, wherever it goes until
+ * it is lifted. Nothing is drawn for it. Distances in panel pixels (5/4 of the screen's). */
+#define STICK_DEAD 4
+#define STICK_FULL 40
+static int sStickHeld, sStickX0, sStickY0;
+static signed char sStickX, sStickY; /* as the N64 pad reports it: the game takes 7 off each axis */
+static void StickTouch(int x, int y) {
+    int dx = x - sStickX0, dy = sStickY0 - y; /* up is positive */
+    float d = sqrtf((float)(dx * dx + dy * dy)), m = (d - STICK_DEAD) * (60.0f / (STICK_FULL - STICK_DEAD));
+    sStickX = sStickY = 0;
+    if (m <= 0.0f) return;
+    if (m > 60.0f) m = 60.0f;
+    dx = (int)(dx * m / d), dy = (int)(dy * m / d);
+    sStickX = (signed char)(dx > 0 ? dx + 7 : (dx < 0 ? dx - 7 : 0));
+    sStickY = (signed char)(dy > 0 ? dy + 7 : (dy < 0 ? dy - 7 : 0));
+}
+/* the stick as of the last poll; 0 when it is not touched or centred (the D-pad counts then) */
+int dsi_panel_stick(signed char* x, signed char* y) {
+    if (!sStickHeld || !(sStickX | sStickY)) return 0;
+    *x = sStickX, *y = sStickY;
+    return 1;
+}
+
 /* held pads -> N64 bits; tap actions; redraws what changed. Called once per update after scanKeys. */
 unsigned short dsi_panel_poll(void) {
     static unsigned sPolls;
@@ -971,6 +994,7 @@ unsigned short dsi_panel_poll(void) {
         }
         if (cs) {
             sHeldPad = -1;
+            sStickHeld = 0;
             inCs = 1;
             return 0;
         }
@@ -1011,9 +1035,19 @@ unsigned short dsi_panel_poll(void) {
             if (tp.px >= p->x && tp.px < p->x + p->w && tp.py >= p->y && tp.py < p->y + p->h) hit = i;
         }
     }
+    if (down) { /* on the map, but not a tap for the floors */
+        sStickHeld = sStickOn && floorTap == -2 && tp.px >= MAP_X && tp.px < MAP_X + MAP_W && tp.py >= MAP_Y &&
+                     tp.py < MAP_Y + MAP_H;
+        sStickX0 = tp.px, sStickY0 = tp.py;
+    }
+    if (!held) sStickHeld = 0;
+    if (sStickHeld) {
+        StickTouch(tp.px, tp.py);
+        hit = -1; /* sliding over the pads does not press them */
+    }
     if (down) {
-        if (hit == P_SCREEN) {
-            /* DSi: inert (no widescreen) */
+        if (hit == P_STICK) {
+            sStickOn = !sStickOn; /* drawn below, as the pad is pressed */
         } else if (hit == P_HUD) {
             gPortHudTop = !gPortHudTop;
         } else if (hit == P_OCARINA) {
