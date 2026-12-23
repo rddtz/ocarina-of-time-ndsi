@@ -52,10 +52,12 @@ static void show_fps(u32 busy) {
 }
 
 #ifdef DSI_WORST /* debug: of the 1200 frames from DSI_WORST on, those that took longest to render, and why (stats log) */
-static struct { u32 us, frame, recs, drops, texs, prof[8]; } sWorst[8]; /* prof: gfx_prof_peek */
+static struct { u32 us, frame, recs, drops, texs, prof[8], bake[7]; } sWorst[8]; /* prof: gfx_prof_peek, bake: tri_bake_dbg */
 static unsigned sWorstN, sWorstOver, sWorstOver50; /* frames seen, over 30 ms, over 50 ms */
 static void worst_note(u32 us, u32 frame) {
     extern void gfx_prof_peek(unsigned out[8]);
+    extern unsigned tri_bake_dbg[7];
+    static unsigned sBaked;
     static unsigned sRecs, sDrops, sTexs, sProf[8];
     unsigned prof[8];
     unsigned h, m, f, recs = 0, drops = 0, i, k = 0;
@@ -73,9 +75,11 @@ static void worst_note(u32 us, u32 frame) {
             sWorst[k].us = us, sWorst[k].frame = frame, sWorst[k].recs = recs - sRecs, sWorst[k].drops = drops - sDrops,
             sWorst[k].texs = m - sTexs;
             for (i = 0; i < 8; i++) sWorst[k].prof[i] = prof[i] >= sProf[i] ? prof[i] - sProf[i] : prof[i]; /* reset */
+            memcpy(sWorst[k].bake, tri_bake_dbg, sizeof tri_bake_dbg);
+            sWorst[k].bake[0] -= sBaked;
         }
     }
-    memcpy(sProf, prof, sizeof sProf);
+    memcpy(sProf, prof, sizeof sProf), sBaked = tri_bake_dbg[0];
     sRecs = recs, sDrops = drops, sTexs = m;
 }
 #endif
@@ -393,7 +397,8 @@ void PortGfx_RunTask(OSTask *task) {
               for (i = 0; i < 8; i++) {
                   PortDbgX("WORST us", sWorst[i].us); PortDbgX("WORST  frame", sWorst[i].frame);
                   PortDbgX("WORST  recs/drops", sWorst[i].recs << 16 | sWorst[i].drops); PortDbgX("WORST  tex", sWorst[i].texs);
-                  for (j = 0; j < 8; j++) PortDbgX("WORST   prof", j < 7 ? sWorst[i].prof[j] * 10 / 335 : sWorst[i].prof[j]); } }
+                  for (j = 0; j < 8; j++) PortDbgX("WORST   prof", j < 7 ? sWorst[i].prof[j] * 10 / 335 : sWorst[i].prof[j]);
+                  for (j = 0; j < 7; j++) PortDbgX("WORST   bake", sWorst[i].bake[j]); } }
 #endif
             PortDbgX(" audio us/frame", gDsiAudioCycles / 2010);
 #ifdef AUDIO_HW

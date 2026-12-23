@@ -27,6 +27,7 @@ static uint8_t sRgba0[BAKE_MAX_TEXELS * 4], sOut[BAKE_MAX_TEXELS * 4];
 static uint8_t sIdx[BAKE_MAX_TEXELS];
 static uint32_t sBudgetFrame, sBudgetUsed;
 static unsigned sStat[4];
+unsigned tri_bake_dbg[7]; /* debug (dsi_gfx.c DSI_WORST): texels baked so far, the last bake: combine, size, address, prim, env */
 
 /* debug: log the first N bakes (DSi game build provides dsi_print) */
 extern void dsi_print(const char *s) __attribute__((weak));
@@ -185,6 +186,9 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     uint8_t *out = mask == 3 ? sRgba0 : sOut;
     if (mask == 3 && tex_decode_rgba8888(&d1, sOut, BAKE_MAX_TEXELS)) return bake_fail(st);
     sBudgetUsed += n;
+    tri_bake_dbg[0] += n, tri_bake_dbg[1] = (unsigned)(st->combine >> 32), tri_bake_dbg[2] = (unsigned)st->combine;
+    tri_bake_dbg[3] = (unsigned)d0.width << 16 | (unsigned)d0.height | (unsigned)mask << 12, tri_bake_dbg[4] = (unsigned)(uintptr_t)d0.addr;
+    memcpy(&tri_bake_dbg[5], st->prim, 4), memcpy(&tri_bake_dbg[6], st->env, 4);
 
     /* per channel: texel' = f(t) * 255 / f(1), as 16.16 reciprocals */
     uint32_t white = 0xFFFFFFFFu;
