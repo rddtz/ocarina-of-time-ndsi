@@ -98,18 +98,20 @@ static inline int Clamp8(int v) {
 }
 static void FillRect(int x, int y, int w, int h, u16 c) {
     int i, j;
-    for (i = x; i < x + w; i++) {
-        for (j = y; j < y + h; j++) Px(i, j, c);
+    for (j = y; j < y + h; j++) {
+        for (i = x; i < x + w; i++) Px(i, j, c);
     }
 }
 /* textured fill: base colour + grain */
 static void FillStone(int x, int y, int w, int h, int r, int g, int b, int grain) {
     int i, j;
-    for (i = x; i < x + w; i++) {
-        for (j = y; j < y + h; j++) {
-            int n = Noise(i, j) * grain / 8;
-            Px(i, j, PRGB(Clamp8(r + n), Clamp8(g + n), Clamp8(b + n)));
-        }
+    u16 shade[16]; /* by grain: Noise has 16 values */
+    for (i = 0; i < 16; i++) {
+        int n = (i - 8) * grain / 8;
+        shade[i] = PRGB(Clamp8(r + n), Clamp8(g + n), Clamp8(b + n));
+    }
+    for (j = y; j < y + h; j++) {
+        for (i = x; i < x + w; i++) Px(i, j, shade[Noise(i, j) + 8]);
     }
 }
 static u16 Blend565(u16 bg, int r, int g, int b, int a) { /* a 0..255 */
@@ -724,15 +726,24 @@ static void DrawMapBase(int have, float* ps, float* pox, float* poy) {
     if (m->tex != NULL) {
         /* the game's colours are for a dark screen: darken them onto the parchment */
         int r = m->r * 2 / 5, g = m->g * 2 / 5, b = m->b * 2 / 5 + 70;
+        s16 col[MAP_W]; /* the texel column of each pixel column, -1: none */
+        for (x = MAP_X + sMapInset + 2; x < MAP_X + MAP_W - 2; x++) {
+            int tx = (int)floorf((x + 0.5f - ox) * inv);
+            col[x - MAP_X] = (s16)(tx < bx0 || tx >= bx1 ? -1 : tx);
+        }
         for (y = MAP_Y + 2; y < MAP_Y + MAP_H - 2; y++) {
-            int ty = (int)floorf((y + 0.5f - oy) * inv);
+            int ty = (int)floorf((y + 0.5f - oy) * inv), tx0 = -1, a = 0, cr = 0, cg = 0, cb = 0;
+            u16* d = &sFb[y * 320];
             if (ty < by0 || ty >= by1) continue;
             for (x = MAP_X + sMapInset + 2; x < MAP_X + MAP_W - 2; x++) {
-                int tx = (int)floorf((x + 0.5f - ox) * inv), a;
-                if (tx < bx0 || tx >= bx1) continue;
-                a = MapTexel(m, tx, ty, &lum);
-                if (a == 0) continue;
-                Px(x, y, Blend565(PxGet(x, y), r * lum / 255, g * lum / 255, b * lum / 255, a));
+                int tx = col[x - MAP_X];
+                if (tx < 0) continue;
+                if (tx != tx0) { /* neighbours share a texel (up to 3x) */
+                    tx0 = tx;
+                    a = MapTexel(m, tx, ty, &lum);
+                    if (a != 0) cr = r * lum / 255, cg = g * lum / 255, cb = b * lum / 255;
+                }
+                if (a != 0) d[x] = Blend565(d[x], cr, cg, cb, a);
             }
         }
     }
@@ -742,17 +753,24 @@ static void DrawMapBase(int have, float* ps, float* pox, float* poy) {
 /* parchment with a darker burnt edge */
 static void DrawParchment(void) {
     int x, y;
-    for (x = MAP_X; x < MAP_X + MAP_W; x++) {
-        for (y = MAP_Y; y < MAP_Y + MAP_H; y++) {
+    for (y = MAP_Y; y < MAP_Y + MAP_H; y++) {
+        u16* row = &sFb[y * 320];
+        int ey = y - MAP_Y < MAP_Y + MAP_H - 1 - y ? y - MAP_Y : MAP_Y + MAP_H - 1 - y, n = 0;
+        u16 inner = 0;
+        for (x = MAP_X; x < MAP_X + MAP_W; x++) {
             int e = x - MAP_X, d;
-            if (MAP_X + MAP_W - 1 - x < e) e = MAP_X + MAP_W - 1 - x;
-            if (y - MAP_Y < e) e = y - MAP_Y;
-            if (MAP_Y + MAP_H - 1 - y < e) e = MAP_Y + MAP_H - 1 - y;
-            d = e < 10 ? (10 - e) * 7 : 0;
-            {
-                int n = Noise(x >> 1, y >> 1) * 2;
-                Px(x, y, PRGB(Clamp8(206 - d + n), Clamp8(176 - d * 5 / 4 + n), Clamp8(116 - d * 3 / 2 + n)));
+            if (x == MAP_X || !(x & 1)) { /* the grain is per 2x2 pixels */
+                n = Noise(x >> 1, y >> 1) * 2;
+                inner = PRGB(Clamp8(206 + n), Clamp8(176 + n), Clamp8(116 + n));
             }
+            if (MAP_X + MAP_W - 1 - x < e) e = MAP_X + MAP_W - 1 - x;
+            if (ey < e) e = ey;
+            if (e >= 10) {
+                row[x] = inner;
+                continue;
+            }
+            d = (10 - e) * 7;
+            row[x] = PRGB(Clamp8(206 - d + n), Clamp8(176 - d * 5 / 4 + n), Clamp8(116 - d * 3 / 2 + n));
         }
     }
     Dirty(MAP_X, MAP_Y, MAP_W, MAP_H);
