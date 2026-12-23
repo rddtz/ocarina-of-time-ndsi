@@ -685,7 +685,8 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     const GeVtx *vb = shaded(st, b), *vc = shaded(st, c);
     int alpha31 = blend_uses_alpha(st) ? va->a >> 3 : 31;
 #ifdef FADE_BANDS
-    if (blend_uses_alpha(st) && ALPHA_FADE(va, vb, vc) && !(st->geometry_mode & G_FOG)) {
+    /* one_pass: the scene is over the GE's polygons already, whole triangles as without FADE_BANDS */
+    if (!st->one_pass && blend_uses_alpha(st) && ALPHA_FADE(va, vb, vc) && !(st->geometry_mode & G_FOG)) {
         flush_model(st);
         flush_depth(st);
         rsp_fade_tri(st, a, b, c, cull_mode(st->geometry_mode));
