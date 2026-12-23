@@ -408,6 +408,21 @@ static void DrawCounters(void) {
 }
 
 /* ---- minimap ---- */
+/* the rectangles the markers cover: what a redraw restores from the map's base and shows */
+typedef struct { s16 x, y, w, h; } MapBox;
+#define MAP_BOXES (2 + PORT_MINIMAP_MAX_MARKS + 3 + 1) /* icons, marks, arrows; never full */
+static MapBox sMapBox[MAP_BOXES];
+static int sMapBoxes;
+static void MapMark(int x, int y, int w, int h) {
+    int x1 = x + w, y1 = y + h;
+    if (x < MAP_X) x = MAP_X;
+    if (y < MAP_Y) y = MAP_Y;
+    if (x1 > MAP_X + MAP_W) x1 = MAP_X + MAP_W;
+    if (y1 > MAP_Y + MAP_H) y1 = MAP_Y + MAP_H;
+    if (x1 <= x || y1 <= y || sMapBoxes >= MAP_BOXES) return;
+    sMapBox[sMapBoxes++] = (MapBox){ (s16)x, (s16)y, (s16)(x1 - x), (s16)(y1 - y) };
+}
+
 static void MapTri(float cx, float cy, short yaw, float size, u16 col) {
     /* arrow along yaw: world +x is right and +z is down on the map */
     float a = yaw * (3.14159265f / 32768.0f);
@@ -416,19 +431,23 @@ static void MapTri(float cx, float cy, short yaw, float size, u16 col) {
     float py[3] = { cy + fy * size, cy - fy * size * 0.6f - fx * size * 0.6f, cy - fy * size * 0.6f + fx * size * 0.6f };
     int x0 = (int)floorf(fminf(px[0], fminf(px[1], px[2]))), x1 = (int)ceilf(fmaxf(px[0], fmaxf(px[1], px[2])));
     int y0 = (int)floorf(fminf(py[0], fminf(py[1], py[2]))), y1 = (int)ceilf(fmaxf(py[0], fmaxf(py[1], py[2])));
-    int x, y, k;
+    int x, y, k, dx[3], dy[3], row[3];
+    MapMark(x0 - 1, y0 - 1, x1 - x0 + 3, y1 - y0 + 3);
+    for (k = 0; k < 3; k++) { /* edge functions at the pixel centres, vertices in 1/1024 pixels: 20 pixels squared fit */
+        int n = (k + 1) % 3, ax = (int)(px[k] * 1024.0f), ay = (int)(py[k] * 1024.0f);
+        dx[k] = (int)(px[n] * 1024.0f) - ax, dy[k] = (int)(py[n] * 1024.0f) - ay;
+        row[k] = dx[k] * ((y0 - 1) * 1024 + 512 - ay) - dy[k] * ((x0 - 1) * 1024 + 512 - ax);
+    }
     for (y = y0 - 1; y <= y1 + 1; y++) {
+        int e0 = row[0], e1 = row[1], e2 = row[2];
         for (x = x0 - 1; x <= x1 + 1; x++) {
-            int pos = 0, neg = 0;
-            for (k = 0; k < 3; k++) {
-                int n = (k + 1) % 3;
-                float e = (px[n] - px[k]) * (y + 0.5f - py[k]) - (py[n] - py[k]) * (x + 0.5f - px[k]);
-                if (e >= 0) pos++; else neg++;
-            }
-            if ((pos == 3 || neg == 3) && x >= MAP_X && x < MAP_X + MAP_W && y >= MAP_Y && y < MAP_Y + MAP_H) {
+            if (((e0 >= 0 && e1 >= 0 && e2 >= 0) || (e0 < 0 && e1 < 0 && e2 < 0)) && x >= MAP_X && x < MAP_X + MAP_W &&
+                y >= MAP_Y && y < MAP_Y + MAP_H) {
                 Px(x, y, col);
             }
+            e0 -= dy[0] * 1024, e1 -= dy[1] * 1024, e2 -= dy[2] * 1024;
         }
+        for (k = 0; k < 3; k++) row[k] += dx[k] * 1024;
     }
 }
 
@@ -446,6 +465,7 @@ static int MapTexel(const PortMinimap* m, int tx, int ty, int* lum) { /* alpha 0
 
 static void DrawMapInto(int have);
 static void DrawParchment(void);
+static void DsiPresent(void);
 
 /* dungeon floors: a column of floor buttons left of the map, as on the pause map page; tapping a floor shows that
  * floor's map, tapping it again - or the map - goes back to the room map. Data: gPortFloorMap (z_map_exp.c). */
@@ -547,13 +567,6 @@ static u32 FloorSig(void) {
     return sig;
 }
 
-/* The 3DS drew the map into a shadow copy (its framebuffer is scanned out); here sFb is off-screen already and only
- * the changed blocks reach the screen (DsiPresent), so the map is drawn in place. */
-static void DrawMap(int have) {
-    DrawMapInto(have);
-    Dirty(MAP_X, MAP_Y, MAP_W, MAP_H);
-}
-
 /* the parchment and the resampled map texture only change with the room: cached (map rectangle only), keyed by what
  * they depend on; a redraw copies them and paints only the markers */
 static u16 sMapBase[MAP_W * MAP_H];
@@ -582,10 +595,8 @@ static void DrawMapInto(int have) {
     DrawFloorButtons();
 }
 
-static void DrawRoomMapInto(int have) {
+static u32 MapKey(int have) { /* what the base depends on */
     const PortMinimap* m = &gPortMinimap;
-    float s, ox, oy;
-    int x;
     u32 key = (u32)have * 0x9E3779B1u ^ (u32)(uintptr_t)m->tex * 31u ^ (u32)m->w * 7u ^ (u32)m->h * 13u ^
               (u32)m->r * 29u ^ (u32)m->g * 37u ^ (u32)m->b * 41u ^ (u32)sMapInset * 0x01000193u;
     if (have && m->tex != NULL && m->w > 0 && m->h > 0) { /* same buffer, new room: sample the texels */
@@ -593,6 +604,12 @@ static void DrawRoomMapInto(int have) {
         int n = m->w * m->h / 2, k;
         for (k = 0; k < 64; k++) key = key * 33u + t[(k * (n / 64)) ^ 7];
     }
+    return key;
+}
+static void DrawMarkers(int have);
+
+static void DrawRoomMapInto(int have) {
+    u32 key = MapKey(have);
     if (!sMapBaseValid || key != sMapBaseKey) {
         DrawMapBase(have, &sMapBaseS, &sMapBaseOx, &sMapBaseOy);
         MapCopyToBase();
@@ -601,18 +618,27 @@ static void DrawRoomMapInto(int have) {
     } else {
         MapCopyFromBase();
     }
-    Dirty(MAP_X, MAP_Y, MAP_W, MAP_H);
+    DrawMarkers(have);
+}
+
+static void DrawMarkers(int have) {
+    const PortMinimap* m = &gPortMinimap;
+    float s, ox, oy;
+    int x;
+    sMapBoxes = 0;
     if (!have || m->w <= 0 || m->h <= 0) return;
     s = sMapBaseS, ox = sMapBaseOx, oy = sMapBaseOy;
 #define MX(v) (ox + ((v) - m->x) * s)
 #define MY(v) (oy + ((v) - m->y) * s)
     for (x = 0; x < m->numIcons; x++) {
         int ix = (int)MX(m->iconX[x]), iy = (int)MY(m->iconY[x]);
+        MapMark(ix, iy, 8, 8);
         FillRect(ix, iy, 8, 8, PRGB(60, 30, 20));
         FillRect(ix + 1, iy + 1, 6, 6, PRGB(220, 70, 40));
     }
     for (x = 0; x < m->numMarks; x++) {
         int mx = (int)MX(m->markX[x]), my = (int)MY(m->markY[x]);
+        MapMark(mx, my, 9, 9);
         if (m->markType[x] == 0 /* MAP_MARK_CHEST */) {
             FillRect(mx, my, 9, 7, PRGB(70, 36, 16));
             FillRect(mx + 1, my + 1, 7, 5, PRGB(210, 60, 40));
@@ -631,6 +657,38 @@ static void DrawRoomMapInto(int have) {
     }
 #undef MX
 #undef MY
+}
+
+/* The 3DS drew the map into a shadow copy (its framebuffer is scanned out); here sFb is off-screen already and only
+ * the changed blocks reach the screen (DsiPresent), so the map is drawn in place. While only the markers move, just
+ * the rectangles under them are restored, drawn and compared (the whole map: 25 ms every other update of a walk). */
+static int sMapDrawn; /* sFb shows the room map: its base, the markers of sMapBox and the floor buttons of sMapDrawnSig */
+static u32 sMapDrawnSig;
+static void DrawMap(int have) {
+    u32 fsig = FloorSig();
+    if (sMapDrawn && sMapBaseValid && sFloorView < 0 && fsig == sMapDrawnSig && MapKey(have) == sMapBaseKey) {
+        MapBox old[MAP_BOXES];
+        int i, y, n = sMapBoxes, buttons = 0;
+        DsiPresent(); /* the pads drawn so far: the dirty rectangle is used for each box below */
+        memcpy(old, sMapBox, n * sizeof(old[0]));
+        for (i = 0; i < n; i++) {
+            const MapBox* b = &old[i];
+            for (y = b->y; y < b->y + b->h; y++) {
+                memcpy(&sFb[y * 320 + b->x], &sMapBase[(y - MAP_Y) * MAP_W + b->x - MAP_X], b->w * sizeof(u16));
+            }
+            buttons |= b->x < MAP_X + sMapInset;
+        }
+        DrawMarkers(have);
+        for (i = 0; i < sMapBoxes; i++) buttons |= sMapBox[i].x < MAP_X + sMapInset;
+        if (buttons) DrawFloorButtons();
+        for (i = 0; i < n; i++) Dirty(old[i].x, old[i].y, old[i].w, old[i].h), DsiPresent();
+        for (i = 0; i < sMapBoxes; i++) Dirty(sMapBox[i].x, sMapBox[i].y, sMapBox[i].w, sMapBox[i].h), DsiPresent();
+        return;
+    }
+    DrawMapInto(have);
+    sMapDrawn = sFloorView < 0;
+    sMapDrawnSig = fsig;
+    Dirty(MAP_X, MAP_Y, MAP_W, MAP_H);
 }
 
 /* the parchment and the map texture, fitted to the frame (its scale/offset returned for the markers) */
@@ -872,6 +930,7 @@ unsigned short dsi_panel_poll(void) {
             sShownCs = cs;
             if (cs) {
                 FillRect(0, 0, 320, 240, 0);
+                sMapDrawn = 0;
                 Dirty(0, 0, 320, 240);
                 DsiPresent();
             } else {
@@ -890,6 +949,7 @@ unsigned short dsi_panel_poll(void) {
     if (sTouchUiRedraw) {
         sTouchUiRedraw = 0;
         FillStone(0, 0, 320, 240, 40, 42, 46, 6);
+        sMapDrawn = 0;
         FillStone(MAP_X - 2, 0, MAP_W + 4, 240, 26, 22, 20, 4);
         Dirty(0, 0, 320, 240);
         sShown = now;
