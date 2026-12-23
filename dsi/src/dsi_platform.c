@@ -157,6 +157,14 @@ static void keys_scan(void) {
     sKeysScanned = now;
 }
 
+/* One axis of the D-pad while aiming: a small stick when the direction is pressed, 6 more per game frame it is held,
+ * full at the 9th (the game takes 7 off as its dead zone and stops at 67). *run: frames held, below 0 left / down */
+static signed char aim_axis(int dir, signed char *run) {
+    if (*run * dir <= 0) *run = 0; /* released or turned around */
+    if (*run * dir < 9) *run += dir;
+    return *run == 0 ? 0 : 15 * dir + 6 * *run;
+}
+
 unsigned short PortInput_GetPad(signed char *outX, signed char *outY) {
     scanKeys();
     u32 k = keysHeld();
@@ -172,6 +180,16 @@ unsigned short PortInput_GetPad(signed char *outX, signed char *outY) {
     if (k & KEY_RIGHT) x = 80;
     if (k & KEY_UP) y = 80;
     if (k & KEY_DOWN) y = -80;
+    {
+        extern int gPortAiming; /* z_play.c sets it in each gameplay frame */
+        static signed char sRunX, sRunY;
+        int aim = gPortAiming;
+        gPortAiming = 0;
+        if (aim == 1) x = aim_axis((x > 0) - (x < 0), &sRunX);
+        else sRunX = 0;
+        if (aim) y = aim_axis((y > 0) - (y < 0), &sRunY);
+        else sRunY = 0;
+    }
     if (outX) *outX = x;
     if (outY) *outY = y;
     unsigned short b = 0;
@@ -205,6 +223,7 @@ int gPortMenuInput = 0;
 unsigned gPortPlaySerial = 0;
 int gPortInterpOn = 0;
 int gPortInCutscene = 0;
+int gPortAiming = 0;
 s8 gPortCamX = 0, gPortCamY = 0;
 
 /* ---- features not ported yet ---- */
