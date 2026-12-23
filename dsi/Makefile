@@ -66,6 +66,11 @@ SKY_DIRECT ?= 1
 ifeq ($(SKY_DIRECT),1)
 NDS_CFLAGS  += -DSKY_DIRECT
 endif
+# BAKE_GREY=1 (default): combiner bakes of I and IA textures run the combiner once per value, not per texel
+BAKE_GREY ?= 1
+ifeq ($(BAKE_GREY),1)
+NDS_CFLAGS  += -DBAKE_GREY
+endif
 # DECAL_DIRECT=1 (default): decals drawn through one scaled matrix instead of CPU clip coordinates per triangle
 DECAL_DIRECT ?= 1
 ifeq ($(DECAL_DIRECT),1)

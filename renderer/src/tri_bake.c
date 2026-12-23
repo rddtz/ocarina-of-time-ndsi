@@ -69,6 +69,25 @@ static int tile_axis(int c, int cm, int mask, int n) {
     return c < n ? c : n - 1;
 }
 
+/* the combiner's result r for texel t, divided by its result for a white texel */
+static uint32_t scaled(uint32_t r, uint32_t t, const uint32_t rcp[4]) {
+    uint32_t w = 0;
+    for (int c = 0; c < 4; c++) {
+        /* f(1) = 0 (a constant at 0 while baking: a particle fading in): the texel as it is, rather than
+         * 255, which made glow sprites opaque squares for as long as the bake stayed cached */
+        uint32_t v = rcp[c] ? (((r >> (c * 8)) & 0xFF) * rcp[c]) >> 16 : (t >> (c * 8)) & 0xFF;
+        w |= (v > 255 ? 255 : v) << (c * 8);
+    }
+    return w;
+}
+
+#ifdef BAKE_GREY
+/* a color c slot that brings a texel's alpha into the color */
+static int reads_alpha(int c) {
+    return c == G_CCMUX_COMBINED_ALPHA || c == G_CCMUX_TEXEL0_ALPHA || c == G_CCMUX_TEXEL1_ALPHA;
+}
+#endif
+
 /* a bake that should have happened did not (this frame only, e.g. staging full) */
 static const GeTex *bake_fail(RspState *st) {
     st->tcache->degraded++;
@@ -175,22 +194,35 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
         uint32_t dc = (den >> (c * 8)) & 0xFF;
         rcp[c] = dc ? (255u << 16) / dc + 1 : 0;
     }
+#ifdef BAKE_GREY
+    /* I and IA texels: color depends on the intensity only and alpha on the alpha only, so the combiner runs once
+     * per value (dust and smoke: a random color per particle, 11 bakes in one frame) */
+    int grey = mask != 3 && (d0.fmt == G_IM_FMT_I || d0.fmt == G_IM_FMT_IA) && !reads_alpha(c0) && !(two && reads_alpha(c1));
+    static uint32_t lut[256];
+    if (grey) {
+        static uint8_t seen[256];
+        const uint8_t *s = sRgba0;
+        memset(seen, 0, sizeof seen);
+        for (uint32_t i = 0; i < n; i++) seen[s[i * 4]] = seen[s[i * 4 + 3]] = 1;
+        for (uint32_t v = 0; v < 256; v++)
+            if (seen[v]) lut[v] = scaled(cc_run_tex(&prog, white, v * 0x01010101u, v * 0x01010101u), v * 0x01010101u, rcp);
+        uint32_t *g = (uint32_t *)(void *)sOut;
+        for (uint32_t i = 0; i < n; i++) g[i] = (lut[s[i * 4]] & 0x00FFFFFFu) | (lut[s[i * 4 + 3]] & 0xFF000000u);
+    }
+#else
+    enum { grey = 0 };
+#endif
     const uint32_t *s0 = (const uint32_t *)(const void *)sRgba0, *s1 = (const uint32_t *)(const void *)sOut;
     uint32_t *o = (uint32_t *)(void *)out;
     for (uint32_t i = 0; i < n; i++) {
+        if (!grey) {
         uint32_t x1 = s0[i]; /* one texel read: d0 is it */
         if (mask == 3) {
             int x = (int)(i % d0.width) + ds, y = (int)(i / d0.width) + dt;
             x1 = s1[tile_axis(y, d1.cmt, d1.maskt, d1.height) * d1.width + tile_axis(x, d1.cms, d1.masks, d1.width)];
         }
-        uint32_t r = cc_run_tex(&prog, white, s0[i], x1), w = 0;
-        for (int c = 0; c < 4; c++) {
-            /* f(1) = 0 (a constant at 0 while baking: a particle fading in): the texel as it is, rather than
-             * 255, which made glow sprites opaque squares for as long as the bake stayed cached */
-            uint32_t v = rcp[c] ? (((r >> (c * 8)) & 0xFF) * rcp[c]) >> 16 : (s0[i] >> (c * 8)) & 0xFF;
-            w |= (v > 255 ? 255 : v) << (c * 8);
+        o[i] = scaled(cc_run_tex(&prog, white, s0[i], x1), s0[i], rcp);
         }
-        o[i] = w;
         if (opaque == 1) o[i] |= 0xFF000000u;
         else if (opaque == 2) o[i] = (o[i] & 0x00FFFFFFu) | ((o[i] >> 31) ? 0xFF000000u : 0); /* cutout */
     }
@@ -208,6 +240,16 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     /* packed in place at the staging head (tex_cache_stage(c, 0)), then reserved */
     if (tex_has_partial_alpha(out, (int)n)) {
         uint16_t qpal[32];
+#ifdef BAKE_GREY
+        if (grey) { /* one palette entry per 5-bit intensity: no color search */
+            memset(qpal, 0, sizeof qpal);
+            for (uint32_t i = 0; i < n; i++) {
+                uint32_t w = o[i], l = s0[i] >> 3 & 31, a = w >> 29;
+                sIdx[i] = (uint8_t)(w >> 28 ? l | a << 5 : 0);
+                qpal[l] = (uint16_t)((w >> 3 & 31) | (w >> 11 & 31) << 5 | (w >> 19 & 31) << 10);
+            }
+        } else
+#endif
         if (tex_quant_a3i5(out, d0.width, d0.height, sIdx, qpal)) return bake_fail(st);
         uint8_t *dst = tex_cache_stage(st->tcache, 0);
         if (!dst || tex_pack_indices(sIdx, d0.width, d0.height, GE_TEX_A3I5, dst,
