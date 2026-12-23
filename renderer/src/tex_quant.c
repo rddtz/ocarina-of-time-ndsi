@@ -7,11 +7,11 @@
 #include "tex_pack.h"
 #include "n64_gbi.h"
 
-static const uint8_t *sRgba;
-static int sCh;
-static int cmp_ch(const void *a, const void *b) {
-    return (int)sRgba[*(const uint16_t *)a * 4 + sCh] - (int)sRgba[*(const uint16_t *)b * 4 + sCh];
-}
+#ifdef __arm__
+#define BIG_BSS __attribute__((section(".twl_bss"))) /* DSi main RAM: the DS part (3.5 MB) is nearly full */
+#else
+#define BIG_BSS
+#endif
 
 int tex_has_partial_alpha(const uint8_t *rgba, int n) {
     int partial = 0;
@@ -23,37 +23,67 @@ int tex_quant_a3i5(const uint8_t *rgba, int w, int h, uint8_t *out, uint16_t pal
     return tex_quant_pal(rgba, w * h, 32, out, pal);
 }
 
-int tex_quant_pal(const uint8_t *rgba, int n, int ncolors, uint8_t *out, uint16_t *pal) {
-    static uint16_t list[TEX_DECODE_MAX_TEXELS];
-    struct { int start, count; } box[32];
+typedef struct { int start, count, range, ch; } QBox; /* its widest channel */
+
+TEX_HOT static void box_range(const uint8_t *rgba, const uint16_t *list, QBox *b) {
+    uint32_t lo0 = 255, lo1 = 255, lo2 = 255, hi0 = 0, hi1 = 0, hi2 = 0;
+    const uint16_t *p = list + b->start, *e = p + b->count;
+    b->range = 0, b->ch = 0;
+    if (b->count < 2) return;
+    while (p < e) {
+        const uint8_t *s = rgba + *p++ * 4u;
+        uint32_t v0 = s[0], v1 = s[1], v2 = s[2];
+        if (v0 < lo0) lo0 = v0;
+        if (v0 > hi0) hi0 = v0;
+        if (v1 < lo1) lo1 = v1;
+        if (v1 > hi1) hi1 = v1;
+        if (v2 < lo2) lo2 = v2;
+        if (v2 > hi2) hi2 = v2;
+    }
+    b->range = (int)(hi0 - lo0);
+    if ((int)(hi1 - lo1) > b->range) b->range = (int)(hi1 - lo1), b->ch = 1;
+    if ((int)(hi2 - lo2) > b->range) b->range = (int)(hi2 - lo2), b->ch = 2;
+}
+
+/* the box's texels by rising value of its widest channel (counting sort, stable) */
+TEX_HOT static void box_sort(const uint8_t *rgba, uint16_t *list, const QBox *b) {
+    static BIG_BSS uint16_t tmp[TEX_DECODE_MAX_TEXELS];
+    uint16_t at[256];
+    const uint8_t *v = rgba + b->ch;
+    uint16_t *p = list + b->start;
+    int n = b->count, sum = 0;
+    memset(at, 0, sizeof at);
+    for (int i = 0; i < n; i++) at[v[p[i] * 4u]]++;
+    for (int i = 0; i < 256; i++) {
+        int c = at[i];
+        at[i] = (uint16_t)sum, sum += c;
+    }
+    for (int i = 0; i < n; i++) tmp[at[v[p[i] * 4u]]++] = p[i];
+    memcpy(p, tmp, (size_t)n * sizeof *p);
+}
+
+TEX_HOT int tex_quant_pal(const uint8_t *rgba, int n, int ncolors, uint8_t *out, uint16_t *pal) {
+    static BIG_BSS uint16_t list[TEX_DECODE_MAX_TEXELS];
+    QBox box[32];
     int m = 0, nbox = 1, ibits = ncolors == 8 ? 3 : 5;
     if (ncolors != 8 && ncolors != 32) return -1;
     if (n > (int)TEX_DECODE_MAX_TEXELS) return -1;
     for (int i = 0; i < n; i++)
         if (rgba[i * 4 + 3] >= 16) list[m++] = (uint16_t)i;
     box[0].start = 0, box[0].count = m;
-    sRgba = rgba;
+    box_range(rgba, list, &box[0]);
     while (nbox < ncolors) {
-        int best = -1, best_range = 0, best_ch = 0;
-        for (int b = 0; b < nbox; b++) {
-            if (box[b].count < 2) continue;
-            for (int ch = 0; ch < 3; ch++) {
-                int lo = 255, hi = 0;
-                for (int k = 0; k < box[b].count; k++) {
-                    int v = rgba[list[box[b].start + k] * 4 + ch];
-                    if (v < lo) lo = v;
-                    if (v > hi) hi = v;
-                }
-                if (hi - lo > best_range) best_range = hi - lo, best = b, best_ch = ch;
-            }
-        }
-        if (best < 0) break;
-        sCh = best_ch;
-        qsort(list + box[best].start, (size_t)box[best].count, sizeof(uint16_t), cmp_ch);
+        int best = 0;
+        for (int b = 1; b < nbox; b++)
+            if (box[b].range > box[best].range) best = b;
+        if (!box[best].range) break;
+        box_sort(rgba, list, &box[best]);
         int half = box[best].count / 2;
         box[nbox].start = box[best].start + half;
         box[nbox].count = box[best].count - half;
         box[best].count = half;
+        box_range(rgba, list, &box[best]);
+        box_range(rgba, list, &box[nbox]);
         nbox++;
     }
     memset(out, 0, (size_t)n); /* index 0, alpha 0: transparent */

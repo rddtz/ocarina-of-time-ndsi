@@ -20,6 +20,12 @@ typedef struct {
 
 #define TEX_DECODE_MAX_TEXELS (64u * 64u * 4u) /* 16384 texels, 64 KiB as RGBA8888 */
 
+#ifdef __arm__
+#define TEX_HOT __attribute__((target("arm"), optimize("O3", "no-tree-loop-distribute-patterns"))) /* per-texel loops */
+#else
+#define TEX_HOT
+#endif
+
 /* Writes width*height RGBA8888 texels, row-major. 0 ok, -1 unsupported or too big. */
 extern int tex_swap64;          /* read N64 bytes at address ^ 7 (u64-swapped asset data) */
 static inline uint8_t tex_byte(const uint8_t *p) {
