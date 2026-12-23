@@ -20,6 +20,7 @@ const uint16_t *ge_nds_capture_pixels(void);
 void ge_nds_capture_release(void);
 /* peak polygon RAM, peak vertex RAM, overflowed frames since the last call */
 void ge_nds_ram_take(unsigned out[3]);
+extern int ge_nds_ram_full; /* set when a frame overflowed them (what was drawn last, the HUD, is missing) */
 /* latest scanline seen at the end of the VBlank texture copy since the last call */
 unsigned ge_nds_sync_line_take(void);
 

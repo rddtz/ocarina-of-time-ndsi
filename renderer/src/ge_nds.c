@@ -351,6 +351,7 @@ GE_COLD static void begin_frame(void *ctx) {
 
 /* per-frame GE usage: peak polygon and vertex RAM entries, frames over the 2048/6144 limit */
 static unsigned sPolyPeak, sVtxPeak, sOverflows, sSyncLinePeak;
+int ge_nds_ram_full;
 
 void ge_nds_ram_take(unsigned out[3]) {
     out[0] = sPolyPeak, out[1] = sVtxPeak, out[2] = sOverflows;
@@ -388,6 +389,7 @@ GE_COLD static void end_frame(void *ctx) {
         if (v > sVtxPeak) sVtxPeak = v;
         if (GFX_CONTROL & (1 << 13)) { /* RAM overflow: the rest of the frame was dropped */
             sOverflows++;
+            ge_nds_ram_full = 1;
             GFX_CONTROL |= 1 << 13; /* acknowledge */
         }
     }

@@ -136,9 +136,23 @@ static void capture_frame(void) {
     sRsp.cap_rects = 0;
 }
 
+/* A frame had more polygons than the GE holds: surfaces that mix two textures are drawn once instead of twice until
+ * another scene is loaded (NDS_EXTRA=-DTWO_PASS_ALWAYS: never). The blocks made the other way are dropped. */
+static void one_pass_set(int on) {
+    ge_nds_ram_full = 0;
+    if (sRsp.one_pass == on) return;
+    sRsp.one_pass = (uint8_t)on;
+#ifdef GEO_CACHE
+    geo_invalidate_range(0, ~0u);
+#endif
+}
+
 void gfx_start_frame(void) {
     while (ge_nds_vblank_pending) swiWaitForVBlank(); /* the last frame's VBlank work comes first */
     capture_frame();
+#ifndef TWO_PASS_ALWAYS
+    if (ge_nds_ram_full) one_pass_set(1);
+#endif
     /* cache entries may have been reused since the last frame */
     sRsp.tex_bound_valid = 0;
     sRsp.tex_dirty = 1;
@@ -199,6 +213,7 @@ void gfx_counts_take(unsigned out[3]) {
 
 /* the game rewrote memory that may hold textures (DMA into reused buffers: font glyphs, labels) */
 void gfx_nds_invalidate_range(const void *start, uint32_t size) {
+    if (sRsp.one_pass && sRsp.seg[2] - (uintptr_t)start < size) one_pass_set(0); /* a new scene file */
     tex_cache_invalidate_range(&sTex, start, size);
     rdp_tlut_invalidate_range(start, size);
 #ifdef GEO_CACHE

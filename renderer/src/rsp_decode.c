@@ -392,7 +392,7 @@ static void flush_tex(RspState *st) {
 #endif
         }
         if (k == 31) st->tp_on = 2;                /* all TEXEL1 */
-        else if (k > 0) st->tp_on = 1, st->tp_alpha = (uint8_t)k;
+        else if (k > 0) st->tp_on = !st->one_pass ? 1 : k >= 16 ? 2 : 3, st->tp_alpha = (uint8_t)k;
         else if (k == 0) st->tp_on = 3;            /* all TEXEL0 */
         if (st->tp_on) st->shade_stamp++;          /* texture coordinates follow the pass-1 tile */
         if (st->tp_on > 1) rsp_tp_stats[1]++;
