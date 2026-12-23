@@ -245,6 +245,18 @@ static int IconsOk(void) {
     return sHudStale < 4 && gPortHudIconSeg != NULL;
 }
 
+/* the texels of the C pads' icons, to redraw them only when they changed (the three pads take 25 ms) */
+static u32 sShownIconSum;
+static u32 IconSum(void) {
+    u32 h = 2166136261u;
+    int i;
+    if (IconsOk()) {
+        const u32* t = (const u32*)(const void*)(gPortHudIconSeg + 32 * 32 * 4); /* C-left, C-down, C-right */
+        for (i = 0; i < 3 * 32 * 32; i++) h = (h ^ t[i]) * 16777619u;
+    }
+    return h;
+}
+
 static void DrawPad(int i) {
     const PanelPad* p = &sPads[i];
     int cx = p->x + p->w / 2;
@@ -973,6 +985,7 @@ unsigned short dsi_panel_poll(void) {
         sShown = now;
         sShownIconsOk = IconsOk();
         sShownIconSeg = gPortHudIconSeg;
+        sShownIconSum = IconSum();
         for (i = 0; i < P_COUNT; i++) DrawPad(i);
         DrawStatus();
         DrawCounters();
@@ -1033,12 +1046,13 @@ unsigned short dsi_panel_poll(void) {
      * arriving by async DMA after an equip */
     if (memcmp(now.cItem, sShown.cItem, 3) || memcmp(now.cDisabled, sShown.cDisabled, 3) ||
         memcmp(now.cAmmo, sShown.cAmmo, sizeof(now.cAmmo)) || iconsOk != sShownIconsOk ||
-        (iconsOk && (sShownIconSeg != gPortHudIconSeg || (sPolls % 20) == 0))) {
+        (iconsOk && (sShownIconSeg != gPortHudIconSeg || ((sPolls % 20) == 0 && IconSum() != sShownIconSum)))) {
         memcpy(sShown.cItem, now.cItem, 3);
         memcpy(sShown.cDisabled, now.cDisabled, 3);
         memcpy(sShown.cAmmo, now.cAmmo, sizeof(now.cAmmo));
         sShownIconsOk = iconsOk;
         sShownIconSeg = gPortHudIconSeg;
+        sShownIconSum = IconSum();
         for (i = 0; i < 3; i++) DrawPad(P_CLEFT + i);
     }
     if (now.boots != sShown.boots) sShown.boots = now.boots, DrawPad(P_BOOTS);
