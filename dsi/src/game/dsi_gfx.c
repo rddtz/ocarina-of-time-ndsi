@@ -51,9 +51,9 @@ static void show_fps(u32 busy) {
     sVbl = now;
 }
 
-#ifdef DSI_WORST /* debug: the frames from DSI_WORST on that took longest to render, and why (stats log) */
+#ifdef DSI_WORST /* debug: of the 1200 frames from DSI_WORST on, those that took longest to render, and why (stats log) */
 static struct { u32 us, frame, recs, drops, texs, prof[8]; } sWorst[8]; /* prof: gfx_prof_peek */
-static unsigned sWorstN, sWorstOver; /* frames seen, frames over 30 ms */
+static unsigned sWorstN, sWorstOver, sWorstOver50; /* frames seen, over 30 ms, over 50 ms */
 static void worst_note(u32 us, u32 frame) {
     extern void gfx_prof_peek(unsigned out[8]);
     static unsigned sRecs, sDrops, sTexs, sProf[8];
@@ -65,8 +65,8 @@ static void worst_note(u32 us, u32 frame) {
 #endif
     gfx_tex_stats(&h, &m, &f);
     gfx_prof_peek(prof);
-    if (frame >= DSI_WORST) {
-        sWorstN++, sWorstOver += us > 30000;
+    if (frame >= DSI_WORST && frame < DSI_WORST + 1200) {
+        sWorstN++, sWorstOver += us > 30000, sWorstOver50 += us > 50000;
         for (i = 1; i < 8; i++)
             if (sWorst[i].us < sWorst[k].us) k = i;
         if (us > sWorst[k].us) {
@@ -389,7 +389,7 @@ void PortGfx_RunTask(OSTask *task) {
 #endif
 #ifdef DSI_WORST
             { int i, j;
-              PortDbgX("WORST frames", sWorstN); PortDbgX("WORST over 30 ms", sWorstOver);
+              PortDbgX("WORST frames", sWorstN); PortDbgX("WORST over 30 ms", sWorstOver); PortDbgX("WORST over 50 ms", sWorstOver50);
               for (i = 0; i < 8; i++) {
                   PortDbgX("WORST us", sWorst[i].us); PortDbgX("WORST  frame", sWorst[i].frame);
                   PortDbgX("WORST  recs/drops", sWorst[i].recs << 16 | sWorst[i].drops); PortDbgX("WORST  tex", sWorst[i].texs);
