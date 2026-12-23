@@ -84,6 +84,30 @@ static void worst_note(u32 us, u32 frame) {
 }
 #endif
 
+#ifdef DSI_SLOW /* debug: DSI_SLOW frames of the game from its frame 60 on: the time of each by cause, for a debugger to dump */
+extern u32 (*rsp_prof_clock)(void);
+u32 gDsiSlow[8];     /* bus cycles: 0 ROM file reads (1 count, 2 bytes), 3 DMAs with those, 4 overlay statics, 5 panel,
+                      * 6 stats log, 7 sample loads (in the audio time) */
+u32 gDsiSlowRead[2]; /* the largest read: address, bytes */
+struct { u32 all, retraces, part[5], slow[8], read[2]; } gDsiSlowLog[DSI_SLOW] __attribute__((section(".twl_bss")));
+static u32 sSlowPart[5]; /* 0 frame start (waits for the last frame's uploads), 1 render, 2 frame end, 3 pacing, 4 audio */
+#define SLOW_PART(i, code) do { u32 t_ = rsp_prof_clock(); code; sSlowPart[i] += rsp_prof_clock() - t_; } while (0)
+static void slow_note(void) { /* at the end of the pacing */
+    static u32 sLast, sVbl, sN;
+    u32 now = rsp_prof_clock(), vbl = dsi_vblank_count();
+    if (++sN >= 60 && sN < 60 + DSI_SLOW) {
+        gDsiSlowLog[sN - 60].all = now - sLast, gDsiSlowLog[sN - 60].retraces = vbl - sVbl;
+        memcpy(gDsiSlowLog[sN - 60].part, sSlowPart, sizeof sSlowPart);
+        memcpy(gDsiSlowLog[sN - 60].slow, gDsiSlow, sizeof gDsiSlow);
+        memcpy(gDsiSlowLog[sN - 60].read, gDsiSlowRead, sizeof gDsiSlowRead);
+    }
+    memset(sSlowPart, 0, sizeof sSlowPart), memset(gDsiSlow, 0, sizeof gDsiSlow), memset(gDsiSlowRead, 0, sizeof gDsiSlowRead);
+    sLast = now, sVbl = vbl;
+}
+#else
+#define SLOW_PART(i, code) do { code; } while (0)
+#endif
+
 #ifdef DSI_DIAG /* hardware test builds: where the ARM9 is (dsi_platform.c dsi_diag_vblank) */
 extern volatile unsigned char gDsiStage;
 extern volatile unsigned gDsiDiagFrames;
@@ -139,9 +163,9 @@ void PortGfx_RunTask(OSTask *task) {
         sSkippedLast = skip;
         if (!skip) {
             DSI_STAGE(20);
-            gfx_start_frame();
+            SLOW_PART(0, gfx_start_frame());
             DSI_STAGE(30);
-            gfx_run((union Gfx *)task->t.data_ptr);
+            SLOW_PART(1, gfx_run((union Gfx *)task->t.data_ptr));
             {
                 u32 dt = (u32)(osGetTime() - t0);
                 sRenderTicks += dt;
@@ -151,7 +175,7 @@ void PortGfx_RunTask(OSTask *task) {
 #endif
             }
             DSI_STAGE(40);
-            gfx_end_frame(); /* waits for VBlank */
+            SLOW_PART(2, gfx_end_frame()); /* the VBlank worker does the rest */
             sDrawn++;
         }
         DSI_STAGE(50);
@@ -159,7 +183,7 @@ void PortGfx_RunTask(OSTask *task) {
             extern void dsi_pace_budget(int n);
             static unsigned sStartVbl; /* when this update started (the last pace's end) */
             unsigned now;
-            dsi_pace_budget(rate - sBehindVbl);
+            SLOW_PART(3, dsi_pace_budget(rate - sBehindVbl));
             now = dsi_vblank_count();
             if (sLastEnd) {
                 sBehindVbl += (int)(now - sStartVbl) - rate;
@@ -168,12 +192,15 @@ void PortGfx_RunTask(OSTask *task) {
             }
             sStartVbl = now;
         } else {
-            dsi_pace(rate);
+            SLOW_PART(3, dsi_pace(rate));
             sBehindVbl = 0;
         }
         DSI_STAGE(70);
         if (gDsiShowFps) show_fps(busy);
         sLastEnd = osGetTime();
+#ifdef DSI_SLOW
+        slow_note();
+#endif
     }
     {
         /* the PadMgr thread never runs (synchronous model): feed it here, as 3ds_main.c does */
@@ -198,7 +225,7 @@ void PortGfx_RunTask(OSTask *task) {
         {
             extern u32 (*rsp_prof_clock)(void);
             u32 t0 = rsp_prof_clock ? rsp_prof_clock() : 0;
-            while (due--) Port3ds_PumpAudio();
+            SLOW_PART(4, while (due--) Port3ds_PumpAudio());
             if (rsp_prof_clock) sPumpCycles += rsp_prof_clock() - t0;
         }
         DSI_STAGE(80);
@@ -208,6 +235,9 @@ void PortGfx_RunTask(OSTask *task) {
         gDsiDiagFrames++;
 #endif
     }
+#ifdef DSI_SLOW
+    gDsiSlow[6] -= rsp_prof_clock();
+#endif
     #ifndef DSI_MISS_DUMP
 #define DSI_MISS_DUMP 0x7fffffff
 #endif
@@ -472,4 +502,7 @@ void PortGfx_RunTask(OSTask *task) {
             gDsiAudioCycles = 0;
         }
     }
+#ifdef DSI_SLOW
+    gDsiSlow[6] += rsp_prof_clock();
+#endif
 }

@@ -19,6 +19,9 @@ void dsi_log(const char *s) {
 }
 
 int dsi_quiet; /* > 0: PortDbg only goes to the RAM log (a dump owns the screen) */
+#ifdef DSI_SLOW
+static uint32_t prof_clock(void);
+#endif
 extern int dsi_panel_on; /* the bottom screen is the touch panel (dsi_panel.c): logs go to the RAM log only */
 
 void PortDbg(const char *s) {
@@ -182,7 +185,14 @@ unsigned short PortInput_GetPad(signed char *outX, signed char *outY) {
     if (k & KEY_SELECT) b |= 0x0004; /* C-down */
     {
         extern unsigned short dsi_panel_poll(void);
+#ifdef DSI_SLOW /* debug: the time of each frame by cause (dsi_gfx.c) */
+        extern u32 gDsiSlow[8];
+        u32 t0 = prof_clock();
+#endif
         b |= dsi_panel_poll(); /* touch panel: VIEW (C-up), C buttons, pause tabs (START) */
+#ifdef DSI_SLOW
+        gDsiSlow[5] += prof_clock() - t0;
+#endif
     }
     return b;
 }

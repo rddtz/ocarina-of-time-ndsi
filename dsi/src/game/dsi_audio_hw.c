@@ -158,6 +158,9 @@ static Block *get_block(s32 entry, s32 copy) {
                     fread(sCache + at, 1, sIndex[entry].copy[copy].bytes, sFile);
                     armDCacheFlush(sCache + at, size);
                     if (rsp_prof_clock) gAhwLoadCycles += rsp_prof_clock() - t0;
+#ifdef DSI_SLOW
+                    { extern u32 gDsiSlow[8]; gDsiSlow[7] += rsp_prof_clock() - t0; }
+#endif
                 }
                 gAhwLoads++, gAhwLoadBytes += size, gAhwCacheUsed += size;
                 return b;
