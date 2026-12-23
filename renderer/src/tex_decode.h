@@ -34,5 +34,7 @@ static inline uint8_t tex_byte(const uint8_t *p) {
 /* CI4/CI8 -> one palette index per texel, row-major. 0 ok */
 int tex_decode_ci_indices(const TexDesc *d, uint8_t *out, uint32_t out_texels);
 int tex_decode_rgba8888(const TexDesc *d, uint8_t *out, uint32_t out_texels);
+/* RGBA16 -> BGR555 with alpha in bit 15. *clear: a texel is transparent; *gray: all visible ones are gray. -1: not RGBA16 */
+int tex_decode_rgb5a1(const TexDesc *d, uint16_t *out, uint32_t out_texels, int *clear, int *gray);
 
 #endif

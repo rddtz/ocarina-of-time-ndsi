@@ -19,5 +19,7 @@ int tex_exact_pal(const uint8_t *rgba, int n, int max, uint8_t *idx, uint16_t *p
 int tex_gray_pal(const uint8_t *rgba, int n, uint8_t *idx, uint16_t pal[256], int *c0t);
 /* format for a direct-color texture (RGBA, I, IA) under the draw's alpha mode; -1 failed. See tex_quant.c */
 int tex_choose_format(const TexDesc *d, uint8_t *rgba, int n, uint8_t *idx, uint16_t pal[256], int *ncol, int *c0t);
+/* the same for RGBA16 in DS texels (tex_decode_rgb5a1, its clear and gray) */
+int tex_choose_rgb5a1(const uint16_t *px, int n, int clear, int gray, uint8_t *idx, uint16_t pal[256], int *ncol, int *c0t);
 
 #endif

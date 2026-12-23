@@ -13,7 +13,7 @@
 #define BIG_BSS
 #endif
 
-int tex_has_partial_alpha(const uint8_t *rgba, int n) {
+TEX_HOT int tex_has_partial_alpha(const uint8_t *rgba, int n) {
     int partial = 0;
     for (int i = 0; i < n; i++) partial += rgba[i * 4 + 3] >= 24 && rgba[i * 4 + 3] <= 231;
     return partial > n / 16;
@@ -157,7 +157,7 @@ void tex_quant_bgr555_pal256(const uint16_t *src, int n, uint8_t *out, uint16_t 
 
 /* Exact palette: every texel's BGR555 color, the texels with alpha < 128 all on index 0 (*c0t = 1: color 0
  * transparent). -1 when there are more than max colors (the caller takes another format). */
-int tex_exact_pal(const uint8_t *rgba, int n, int max, uint8_t *idx, uint16_t *pal, int *c0t) {
+TEX_HOT int tex_exact_pal(const uint8_t *rgba, int n, int max, uint8_t *idx, uint16_t *pal, int *c0t) {
     int count = 0, transparent = 0;
     for (int i = 0; i < n; i++) transparent |= rgba[i * 4 + 3] < 128;
     if (transparent) pal[count++] = 0;
@@ -189,7 +189,7 @@ int tex_exact_pal(const uint8_t *rgba, int n, int max, uint8_t *idx, uint16_t *p
 /* Gray textures (I8, IA8, IA16 seen opaque or cut out): index = gray level in one fixed 256-gray ramp, shared by
  * every such texture; index 0 transparent when some texel is (gray 0 then uses index 1, the same black).
  * -1 when a visible texel is not gray. */
-int tex_gray_pal(const uint8_t *rgba, int n, uint8_t *idx, uint16_t pal[256], int *c0t) {
+TEX_HOT int tex_gray_pal(const uint8_t *rgba, int n, uint8_t *idx, uint16_t pal[256], int *c0t) {
     int transparent = 0;
     for (int i = 0; i < n; i++) {
         const uint8_t *s = rgba + i * 4;
@@ -211,14 +211,51 @@ int tex_gray_pal(const uint8_t *rgba, int n, uint8_t *idx, uint16_t pal[256], in
     return 0;
 }
 
+/* tex_choose_format for an RGBA16 texture already in DS texels (tex_decode_rgb5a1): the same choice, palette and
+ * indices. GE_TEX_RGB5A1: px is the texture */
+TEX_HOT int tex_choose_rgb5a1(const uint16_t *px, int n, int clear, int gray, uint8_t *idx, uint16_t pal[256], int *ncol, int *c0t) {
+    int count = 0, last_i = 0, i;
+    uint32_t last = 0x10000;
+    *c0t = clear, *ncol = 0;
+    if (clear) pal[count++] = 0;
+    for (i = 0; i < n; i++) {
+        uint32_t c = px[i];
+        if (!(c & 0x8000)) {
+            idx[i] = 0;
+            continue;
+        }
+        if (c != last) {
+            int k = clear;
+            while (k < count && pal[k] != (c & 0x7FFF)) k++;
+            if (k == count) {
+                if (count == 16) break;
+                pal[count++] = (uint16_t)(c & 0x7FFF);
+            }
+            last = c, last_i = k;
+        }
+        idx[i] = (uint8_t)last_i;
+    }
+    if (i == n) {
+        while (count < 16) pal[count++] = 0;
+        return *ncol = 16, GE_TEX_PAL16;
+    }
+    if (!gray) return *c0t = 0, GE_TEX_RGB5A1;
+    for (i = 0; i < n; i++) {
+        uint32_t v = px[i] & 31;
+        idx[i] = !(px[i] & 0x8000) ? 0 : v ? (uint8_t)(v << 3 | v >> 2) : (uint8_t)clear;
+    }
+    for (int k = 0; k < 256; k++) pal[k] = (uint16_t)((k >> 3) * 0x421);
+    return *ncol = 256, GE_TEX_PAL256;
+}
+
 /* One chooser for every direct-color texture. The draw's alpha mode first: ignored (opaque), a 1-bit cutout
  * (alpha compare, TEX_EDGE coverage), or blending; alpha_only loads the texels white. Without partial alpha the
  * colors load exactly: up to 16 in a 16-color palette (as small as an N64 I4/CI4), only grays in the 256-gray
  * ramp, else RGB5A1. Only blended partial alpha takes the reduced formats (A3I5: 32 colors, A5I3: 8 grays).
  * rgba is adjusted in place; *ncol: palette entries in pal (0: none, rgba is packed by tex_pack). */
-int tex_choose_format(const TexDesc *d, uint8_t *rgba, int n, uint8_t *idx, uint16_t pal[256], int *ncol, int *c0t) {
+TEX_HOT int tex_choose_format(const TexDesc *d, uint8_t *rgba, int n, uint8_t *idx, uint16_t pal[256], int *ncol, int *c0t) {
     uint32_t *px = (uint32_t *)(void *)rgba;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < n && (d->alpha_only || d->opaque || d->alpha_cut); i++) {
         uint32_t v = px[i];
         if (d->alpha_only) v |= 0x00FFFFFFu;
         if (d->opaque) v |= 0xFF000000u;

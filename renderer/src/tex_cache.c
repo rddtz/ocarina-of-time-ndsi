@@ -321,22 +321,25 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     } else {
         /* direct color (RGBA, I, IA): the format by tex_choose_format */
         uint32_t n = (uint32_t)d->width * d->height;
-        if (tex_decode_rgba8888(d, c->rgba, TEX_DECODE_MAX_TEXELS)) {
+        static uint8_t idx[TEX_DECODE_MAX_TEXELS];
+        uint16_t qpal[256], *px = (uint16_t *)(void *)c->rgba;
+        int ncol = 0, c0t = 0, clear, gray, fmt;
+        int rgb = !d->alpha_only && !tex_decode_rgb5a1(d, px, TEX_DECODE_MAX_TEXELS, &clear, &gray);
+        if (!rgb && tex_decode_rgba8888(d, c->rgba, TEX_DECODE_MAX_TEXELS)) {
             c->degraded++, c->stats.fails++, c->stats.fail_decode++;
             log_miss(d, "FAIL dec", c->stage_used);
             return 0;
         }
-        static uint8_t idx[TEX_DECODE_MAX_TEXELS];
-        uint16_t qpal[256];
-        int ncol = 0, c0t = 0;
-        int fmt = tex_choose_format(d, c->rgba, (int)n, idx, qpal, &ncol, &c0t);
+        fmt = rgb ? tex_choose_rgb5a1(px, (int)n, clear, gray, idx, qpal, &ncol, &c0t)
+                  : tex_choose_format(d, c->rgba, (int)n, idx, qpal, &ncol, &c0t);
         if (fmt < 0) {
             c->degraded++, c->stats.fails++, c->stats.fail_pack++;
             log_miss(d, "FAIL pack", c->stage_used);
             return 0;
         }
         int r = ncol ? tex_pack_indices(idx, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p)
-                     : tex_pack(c->rgba, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p);
+                : rgb ? tex_pack_rgb5a1(px, d->width, d->height, dst, TEX_STAGE_BYTES - c->stage_used, &p)
+                : tex_pack(c->rgba, d->width, d->height, fmt, dst, TEX_STAGE_BYTES - c->stage_used, &p);
         if (r) {
             c->degraded++, c->stats.fails++, c->stats.fail_pack++;
             log_miss(d, "FAIL pack", c->stage_used);

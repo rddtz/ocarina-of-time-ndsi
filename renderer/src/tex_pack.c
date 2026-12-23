@@ -1,6 +1,7 @@
 /* RGBA8888 -> DS texture formats. */
 #include <string.h>
 #include "tex_pack.h"
+#include "tex_decode.h"
 #include "n64_gbi.h"
 
 int tex_format_for(uint8_t n64_fmt) {
@@ -32,7 +33,7 @@ static void pad_edges(uint8_t *out, int w, int h, int pw, int ph, int bits) {
     for (int y = h; y < ph; y++) memcpy(out + (uint32_t)y * row, out + (uint32_t)(h - 1) * row, (size_t)row);
 }
 
-int tex_pack(const uint8_t *rgba, int w, int h, int format, uint8_t *out, uint32_t cap, TexPacked *info) {
+TEX_HOT int tex_pack(const uint8_t *rgba, int w, int h, int format, uint8_t *out, uint32_t cap, TexPacked *info) {
     if (w <= 0 || h <= 0 || w > 1024 || h > 1024) return -1;
     int lw = log_size(w), lh = log_size(h);
     int pw = 8 << lw, ph = 8 << lh;
@@ -63,18 +64,37 @@ int tex_pack(const uint8_t *rgba, int w, int h, int format, uint8_t *out, uint32
     return 0;
 }
 
-int tex_pack_indices(const uint8_t *idx, int w, int h, int format, uint8_t *out, uint32_t cap, TexPacked *info) {
+/* DS 16-bit texels (tex_decode_rgb5a1) */
+int tex_pack_rgb5a1(const uint16_t *px, int w, int h, uint8_t *out, uint32_t cap, TexPacked *info) {
+    if (w <= 0 || h <= 0 || w > 1024 || h > 1024) return -1;
+    int lw = log_size(w), lh = log_size(h);
+    int pw = 8 << lw, ph = 8 << lh;
+    uint32_t bytes = (uint32_t)pw * ph * 2;
+    if (bytes > cap) return -1;
+    if (w == pw) memcpy(out, px, (size_t)w * h * 2);
+    else
+        for (int y = 0; y < h; y++) memcpy(out + (uint32_t)y * pw * 2, px + (uint32_t)y * w, (size_t)w * 2);
+    pad_edges(out, w, h, pw, ph, 16);
+    info->format = GE_TEX_RGB5A1;
+    info->log_w = (uint8_t)lw;
+    info->log_h = (uint8_t)lh;
+    info->bytes = bytes;
+    return 0;
+}
+
+TEX_HOT int tex_pack_indices(const uint8_t *idx, int w, int h, int format, uint8_t *out, uint32_t cap, TexPacked *info) {
     if (w <= 0 || h <= 0 || w > 1024 || h > 1024) return -1;
     int lw = log_size(w), lh = log_size(h);
     int pw = 8 << lw, ph = 8 << lh;
     uint32_t bytes = format == GE_TEX_PAL16 ? (uint32_t)pw * ph / 2 : (uint32_t)pw * ph;
     if (bytes > cap) return -1;
-    memset(out, 0, bytes);
     for (int y = 0; y < h; y++) {
         const uint8_t *s = idx + (uint32_t)y * w;
         if (format == GE_TEX_PAL16) {
             uint8_t *d = out + (uint32_t)y * pw / 2;
-            for (int x = 0; x < w; x++) d[x / 2] |= (uint8_t)((s[x] & 15) << ((x & 1) * 4));
+            int x = 0;
+            for (; x + 1 < w; x += 2) *d++ = (uint8_t)((s[x] & 15) | s[x + 1] << 4);
+            if (x < w) *d = s[x] & 15; /* its other half: pad_edges */
         } else {
             memcpy(out + (uint32_t)y * pw, s, (size_t)w);
         }

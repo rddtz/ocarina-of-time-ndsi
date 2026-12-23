@@ -22,5 +22,7 @@ int tex_pack(const uint8_t *rgba, int w, int h, int format, uint8_t *out, uint32
 /* Palette indices (one byte per texel) -> GE_TEX_PAL16 (4 bpp, low nibble = left texel) or GE_TEX_PAL256,
  * padded like tex_pack; any other format is copied as one byte per texel (GE_TEX_A3I5). 0 ok, -1 too big. */
 int tex_pack_indices(const uint8_t *idx, int w, int h, int format, uint8_t *out, uint32_t cap, TexPacked *info);
+/* 16-bit DS texels, padded the same way */
+int tex_pack_rgb5a1(const uint16_t *px, int w, int h, uint8_t *out, uint32_t cap, TexPacked *info);
 
 #endif
