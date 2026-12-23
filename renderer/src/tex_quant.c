@@ -141,7 +141,8 @@ void tex_quant_bgr555_pal256(const uint16_t *src, int n, uint8_t *out, uint16_t 
         sBinMap[b] = (uint8_t)best;
     }
     memset(sum, 0, sizeof sum);
-    uint32_t cnt[256] = {0};
+    static uint32_t cnt[256];
+    memset(cnt, 0, sizeof cnt);
     for (int i = 0; i < n; i++) {
         uint16_t c = src[i];
         int p = sBinMap[bin_of(c)];

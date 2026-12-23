@@ -482,7 +482,7 @@ static uint32_t rgb15(uint32_t c) {
 /* colors of the CPU-lit vertices, as geo_cache.c relights a block */
 static void light_clit(RspState *st, uint32_t *words, const ObjLit *lit, int n, CcProg *progs, const Mtx32 *const *mv,
                        int mtx_n) {
-    int32_t coeff[OBJ_MTX + 1][RSP_LIGHTS_MAX][3];
+    static int32_t coeff[OBJ_MTX + 1][RSP_LIGHTS_MAX][3];
     uint32_t have = 0;
     (void)mtx_n;
     static uint32_t ckey[256], ccol[256], cgen[256], gen;

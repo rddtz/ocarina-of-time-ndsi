@@ -169,7 +169,8 @@ static void grey_bake2(GreyPairs *g, CcProg *prog, const uint32_t rcp[4], const 
  * varies most. Channels without a reciprocal are left out (the vertex color has them at 0). Returns 0, or -1 when some
  * color is far from its step. */
 static int line_pal(const uint8_t *px, uint32_t n, const uint32_t rcp[4], uint8_t *idx, uint16_t pal[32]) {
-    uint8_t lo[3] = {255, 255, 255}, hi[3] = {0, 0, 0}, mn[32][3], mx[32][3], at[256];
+    static uint8_t mn[32][3], mx[32][3], at[256];
+    uint8_t lo[3] = {255, 255, 255}, hi[3] = {0, 0, 0};
     int ch = rcp[0] ? 0 : rcp[1] ? 1 : 2;
     for (uint32_t i = 0; i < n; i++) {
         const uint8_t *p = px + i * 4;

@@ -328,7 +328,8 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
         /* direct color (RGBA, I, IA): the format by tex_choose_format */
         uint32_t n = (uint32_t)d->width * d->height;
         static uint8_t idx[TEX_DECODE_MAX_TEXELS];
-        uint16_t qpal[256], *px = (uint16_t *)(void *)c->rgba;
+        static uint16_t qpal[256];
+        uint16_t *px = (uint16_t *)(void *)c->rgba;
         int ncol = 0, c0t = 0, clear, gray, fmt;
         int rgb = !d->alpha_only && !tex_decode_rgb5a1(d, px, TEX_DECODE_MAX_TEXELS, &clear, &gray);
         if (!rgb && tex_decode_rgba8888(d, c->rgba, TEX_DECODE_MAX_TEXELS)) {

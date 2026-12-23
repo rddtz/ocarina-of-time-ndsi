@@ -154,7 +154,7 @@ static void layer_tri(LVtx *a, LVtx *b, LVtx *c, int lab, int lbc, int lca) {
 
 void ge_layer_triangle(const GeVtx *const v[3], int32_t depth) {
     sDepth = depth;
-    LVtx p[16], tmp[16];
+    static LVtx p[16], tmp[16]; /* big tables are kept off the stack (DTCM, nearly full) */
     for (int i = 0; i < 3; i++) {
         ge_cpu_clip(v[i], p[i].c);
         p[i].s = v[i]->s, p[i].t = v[i]->t, p[i].r = v[i]->r, p[i].g = v[i]->g, p[i].b = v[i]->b;
