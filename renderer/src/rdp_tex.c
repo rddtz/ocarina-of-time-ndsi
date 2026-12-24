@@ -147,9 +147,11 @@ int rdp_tex_desc(const RdpTex *t, int tile, TexDesc *out) {
     uint32_t h = ((uint32_t)(d->lrt - d->ult) >> 2) + 1;
     if (d->lrs < d->uls) w = 1;
     if (d->lrt < d->ult) h = 1;
-    /* a masked axis repeats every 1 << mask texels: that is the image the DS must hold */
-    if (d->masks && (1u << d->masks) < w) w = 1u << d->masks;
-    if (d->maskt && (1u << d->maskt) < h) h = 1u << d->maskt;
+    /* a masked axis repeats every 1 << mask texels: that is the image the DS must hold. The clamp is at the tile's
+     * edge, past the repeats (the owl's feathers): not the DS's clamp at the image's edge */
+    uint8_t cms = d->cms, cmt = d->cmt;
+    if (d->masks && (1u << d->masks) < w) w = 1u << d->masks, cms &= (uint8_t)~G_TX_CLAMP;
+    if (d->maskt && (1u << d->maskt) < h) h = 1u << d->maskt, cmt &= (uint8_t)~G_TX_CLAMP;
     if (w * h > TEX_DECODE_MAX_TEXELS) return -1;
 
     out->addr = l->addr;
@@ -168,8 +170,8 @@ int rdp_tex_desc(const RdpTex *t, int tile, TexDesc *out) {
         uint32_t p0 = (uint32_t)(out->tlut - t->tlut), n = d->siz == G_IM_SIZ_4b ? 16 : 256;
         if (t->tlut_load[p0 >> 4].count == n) out->tlut_hash = t->tlut_load[p0 >> 4].hash;
     }
-    out->cms = d->cms;
-    out->cmt = d->cmt;
+    out->cms = cms;
+    out->cmt = cmt;
     out->masks = d->masks;
     out->maskt = d->maskt;
     return 0;
