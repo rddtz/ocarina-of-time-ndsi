@@ -204,6 +204,7 @@ const GeTex *rect_bake(RspState *st, int tile, int flip, int32_t s0, int32_t t0,
     if (hit) return hit;
 
     TexPacked p = {GE_TEX_A5I3, (uint8_t)lw, (uint8_t)lh, (uint32_t)pw * (8u << lh)};
+    tex_cache_room(st->tcache);
     uint8_t *out = tex_cache_stage(st->tcache, p.bytes);
     uint16_t *pal = out ? (uint16_t *)(void *)tex_cache_stage(st->tcache, sizeof sLut.pal) : 0;
     if (!pal) return 0;

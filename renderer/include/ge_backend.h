@@ -72,6 +72,8 @@ typedef struct GeBackend {
     /* optional: the next set_poly latches "depth equal" (draw only over the same depth: a second texture
      * pass over the first) */
     void (*set_poly_equal)(void *ctx, int on);
+    /* optional: copy the uploads given so far now, over as many VBlanks as it takes; their data is free after it */
+    void (*upload_flush)(void *ctx);
 } GeBackend;
 
 #endif

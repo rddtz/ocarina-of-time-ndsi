@@ -428,6 +428,7 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
 
     int slot = prev_slot(d0.addr);
 
+    tex_cache_room(st->tcache);
     TexPacked p;
     uint16_t *pal = 0;
     uint32_t pal_bytes = 0;

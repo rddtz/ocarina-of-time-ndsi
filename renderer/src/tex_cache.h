@@ -82,6 +82,10 @@ void tex_cache_invalidate_range(TexCache *c, const void *start, uint32_t size);
 /* Textures built by the caller (not decoded from N64 memory), the key's fmt outside G_IM_FMT_*. prev: the
  * previous version (same key addr, fmt and size), whose VRAM the new one takes over unless used this frame. */
 const GeTex *tex_cache_find(TexCache *c, const TexKey *k);
+/* before a new texture is made: with less than TEX_STAGE_ROOM of staging left, what is there is copied to VRAM first.
+ * The last picture stays on screen meanwhile (the pause menu opening: 163 new textures in 3 frames) */
+#define TEX_STAGE_ROOM (33u * 1024u) /* the largest texture and its palette */
+void tex_cache_room(TexCache *c);
 uint8_t *tex_cache_stage(TexCache *c, uint32_t bytes); /* staging for the data and palette; NULL: full */
 const GeTex *tex_cache_put(TexCache *c, const TexKey *k, const uint8_t *data, const TexPacked *p,
                            const uint16_t *pal, uint32_t pal_bytes, const GeTex *prev);

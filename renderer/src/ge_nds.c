@@ -929,6 +929,13 @@ static void pal_upload(void *ctx, uint32_t pal_off, const void *data, uint32_t b
     sPalQueued++;
 }
 
+/* the frame being made has more new textures than the staging buffer: no swap comes before they are copied */
+GE_COLD static void upload_flush(void *ctx) {
+    (void)ctx;
+    do swiWaitForVBlank();
+    while (!tex_sync_part(VBL_UPLOAD_BYTES));
+}
+
 uint32_t ge_nds_texparam, ge_nds_pltt; /* the texture bound last (ge_portal.c) */
 static void bind_texture(void *ctx, const GeTex *t) {
     (void)ctx;
@@ -1029,6 +1036,7 @@ static const GeBackend sBackend = {
     .set_fog = set_fog,
     .set_poly_fog = set_poly_fog,
     .set_poly_equal = set_poly_equal,
+    .upload_flush = upload_flush,
     .set_depth = set_depth,
 };
 

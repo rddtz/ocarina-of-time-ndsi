@@ -289,6 +289,7 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
     if (hit) return &hit->tex;
     c->stats.misses++;
     log_miss(d, "miss", c->stage_used);
+    tex_cache_room(c);
 
     TexPacked p;
     int c0 = 0;
@@ -414,6 +415,12 @@ const GeTex *tex_cache_get(TexCache *c, const TexDesc *d) {
 const GeTex *tex_cache_find(TexCache *c, const TexKey *k) {
     TexEntry *e = lookup(c, k, key_hash(k));
     return e ? &e->tex : 0;
+}
+
+void tex_cache_room(TexCache *c) {
+    if (TEX_STAGE_BYTES - c->stage_used >= TEX_STAGE_ROOM || !c->be->upload_flush) return;
+    c->be->upload_flush(c->be->ctx);
+    c->stage_used = 0;
 }
 
 uint8_t *tex_cache_stage(TexCache *c, uint32_t bytes) {
