@@ -59,6 +59,14 @@ static void start(void) {
     sStarted = 1;
 }
 
+/* before the lid's sleep: the stream ends, and starts again as at boot with the next frames */
+void dsi_audio_sleep(void) {
+    if (!sStarted) return;
+    soundStop(3);
+    sStarted = 0;
+    sWritten = 0;
+}
+
 void Port3ds_AudioTaskRun(void *task) {
     extern uint32_t (*rsp_prof_clock)(void);
     uint32_t t0 = rsp_prof_clock ? rsp_prof_clock() : 0;

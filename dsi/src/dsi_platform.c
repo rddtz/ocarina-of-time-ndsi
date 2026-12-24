@@ -286,6 +286,34 @@ static uint32_t prof_clock(void) {
     return ((uint32_t)hi << 16) | lo;
 }
 
+/* ---- lid ----
+ * The ARM7 sees the lid closed for 20 retraces and orders a sleep; both CPUs, the screens and the sound stop when
+ * the ARM9 takes the order in pmMainLoop. It does so here, once per update: never inside a load or a card access. */
+static void on_sleep(void *user, PmEvent event) {
+    extern void dsi_audio_sleep(void);
+    (void)user;
+    if (event == PmEvent_OnSleep) {
+        dsi_audio_sleep();
+        timer_poll();
+    } else if (event == PmEvent_OnWakeup) {
+        sLast = TIMER_DATA(0); /* the game's clock goes on from before the sleep; no retraces were counted in it */
+    }
+}
+void dsi_lid_poll(void) {
+    extern int PortSram_Pending(void), gfx_skip_blocked(void);
+    extern volatile int ge_nds_vblank_pending;
+    static PmEventCookie sCookie;
+    if (!sCookie.handler) pmAddEventHandler(&sCookie, on_sleep, NULL); /* once: twice would loop its list */
+    int closed = (keypadGetState() & KEY_LID) != 0;
+    if (pmShouldReset()) return; /* the ARM7 has left its loop (power button): it would not wake us */
+    if (closed) {
+        if (PortSram_Pending() || gfx_skip_blocked()) return; /* a save to write, a capture to finish: next update */
+        while (ge_nds_vblank_pending) swiWaitForVBlank();     /* the frame sent, its uploads done */
+    }
+    pmSetSleepAllowed(closed); /* open again: an order still waiting is dropped */
+    pmMainLoop(); /* its answer (the power button wants the program to end) is not used, as before */
+}
+
 void dsi_pace_init(void) {
     extern uint32_t (*rsp_prof_clock)(void);
     irqSet(IRQ_VBLANK, on_vblank);

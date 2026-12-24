@@ -28,6 +28,17 @@ static u32 vol_bits(u32 v) { /* AHW_VOL_ONE = 128/128; the divider keeps 7 bits 
     return SOUNDxCNT_VOL(v > 127 ? 127 : v);
 }
 
+static void start_channel(unsigned i, const AhwVoice *v) {
+    REG_SOUNDxCNT(i) = 0;
+    REG_SOUNDxSAD(i) = v->src;
+    REG_SOUNDxTMR(i) = -v->timer;
+    REG_SOUNDxPNT(i) = v->pnt;
+    REG_SOUNDxLEN(i) = v->len;
+    REG_SOUNDxCNT(i) = SOUNDxCNT_ENABLE | vol_bits(sCh[i].vol >> 8) | SOUNDxCNT_PAN(v->pan) |
+                       SOUNDxCNT_FMT(v->flags & AHW_ADPCM ? SoundFmt_ImaAdpcm : SoundFmt_Pcm16) |
+                       SOUNDxCNT_MODE(v->flags & AHW_LOOP ? SoundMode_Repeat : SoundMode_OneShot);
+}
+
 static void play_tick(const AhwTick *t) {
     for (unsigned i = 0; i < AHW_CHANNELS; i++) {
         const AhwVoice *v = &t->v[i];
@@ -40,14 +51,7 @@ static void play_tick(const AhwTick *t) {
         sCh[i].pan = v->pan;
         if (v->flags & AHW_START) {
             if (v->flags & AHW_RAMP0) sCh[i].vol = 0;
-            REG_SOUNDxCNT(i) = 0;
-            REG_SOUNDxSAD(i) = v->src;
-            REG_SOUNDxTMR(i) = -v->timer;
-            REG_SOUNDxPNT(i) = v->pnt;
-            REG_SOUNDxLEN(i) = v->len;
-            REG_SOUNDxCNT(i) = SOUNDxCNT_ENABLE | vol_bits(sCh[i].vol >> 8) | SOUNDxCNT_PAN(v->pan) |
-                               SOUNDxCNT_FMT(v->flags & AHW_ADPCM ? SoundFmt_ImaAdpcm : SoundFmt_Pcm16) |
-                               SOUNDxCNT_MODE(v->flags & AHW_LOOP ? SoundMode_Repeat : SoundMode_OneShot);
+            start_channel(i, v);
         } else {
             REG_SOUNDxTMR(i) = -v->timer;
         }
@@ -94,6 +98,23 @@ static void on_start(void *user, u32 imm) { /* imm: the queue's address / 32 (ca
     tickTaskStart(&sTask, step, STEP_PERIOD, STEP_PERIOD);
 }
 
+/* The lid's sleep cuts the mixer's power: the ticks stop with it, and after it the looping notes of the last tick
+ * start again, faded in (a one-shot sample that was playing is lost). */
+static void on_sleep(void *user, PmEvent event) {
+    if (!sShared) return;
+    if (event == PmEvent_OnSleep) tickTaskStop(&sTask);
+    if (event != PmEvent_OnWakeup) return;
+    for (unsigned i = 0; i < AHW_CHANNELS; i++) {
+        const AhwVoice *v = &sShared->tick[(sShared->rd - 1) % AHW_TICKS].v[i];
+        sCh[i].vol = 0;
+        if (sShared->rd && v->src && (v->flags & AHW_LOOP)) start_channel(i, v);
+        else REG_SOUNDxCNT(i) = 0;
+    }
+    tickTaskStart(&sTask, step, STEP_PERIOD, STEP_PERIOD);
+}
+
 void audio_hw_init(void) {
+    static PmEventCookie cookie;
+    pmAddEventHandler(&cookie, on_sleep, NULL);
     pxiSetHandler(PxiChannel_User0, on_start, NULL);
 }

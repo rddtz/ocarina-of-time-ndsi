@@ -19,6 +19,15 @@ static void sndex_setup(void) {
     REG_SNDEXCNT = v;
 }
 
+/* The sleep (pmMainLoop) ends by the hinge's interrupt flag, and an opening while awake leaves it set: the next
+ * sleep would end at once, the lid closed. Dropped in the first frames of each closing (calico sleeps after 20); one
+ * set later is an opening before the sleep began, and does end it. */
+static void hinge_irq_drop(void) {
+    static u8 sClosed;
+    if (!(keypadGetExtState() & KEY_HINGE)) sClosed = 0;
+    else if (sClosed < 10) sClosed++, REG_IF = IRQ_HINGE;
+}
+
 int main(void) {
     envReadNvramSettings();
     keypadStartExtServer();
@@ -35,10 +44,10 @@ int main(void) {
     blkInit();
     touchInit();
     touchStartServer(80, 28);
-    soundStartServer(12);
 #ifdef AUDIO_HW
-    audio_hw_init();
+    audio_hw_init(); /* before the sound server: its handler for the sleep then runs after the server's */
 #endif
+    soundStartServer(12);
     pmSoundSetAmpPower(true); /* speaker amplifier (the sound server switches it with soundPowerOn too) */
     sndex_setup();
     micStartServer(4);
@@ -46,6 +55,7 @@ int main(void) {
     while (pmMainLoop()) {
         threadIrqWait(true, IRQ_VBLANK);
         sndex_setup();
+        hinge_irq_drop();
     }
     return 0;
 }
