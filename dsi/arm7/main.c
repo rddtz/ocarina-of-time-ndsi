@@ -41,6 +41,7 @@ int main(void) {
     rtcInit();
     rtcSyncTime();
     pmInit();
+    irqDisable(IRQ_KEYPAD); /* calico's reset by L+R+START+SELECT: here Z, R, pause and C-down */
     blkInit();
     touchInit();
     touchStartServer(80, 28);
