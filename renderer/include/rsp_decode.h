@@ -146,6 +146,7 @@ typedef struct {
     uint32_t geo_static;         /* bit d: the display list at depth d is in static memory */
     /* object cache (obj_cache.c) */
     uint8_t obj_on;
+    uint8_t lod_px;              /* small far objects: vertices this many pixels apart become one, 0 off */
     uint8_t load_dep;            /* RSP_DEP_*: what was drawn depends on these */
 #define RSP_DEP_FADE 1 /* fade_step */
 #define RSP_DEP_TWO 2  /* one_pass */

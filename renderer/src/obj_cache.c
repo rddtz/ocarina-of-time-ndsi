@@ -21,6 +21,7 @@
  */
 #include <stddef.h>
 #include <string.h>
+#include <math.h>
 #include <stdlib.h>
 #include "rsp_priv.h"
 #include "geo_cache.h"
@@ -55,6 +56,9 @@
 #define OBJ_INC_CMDS 24 /* commands of the per-frame lists in a block, in all */
 #ifndef OBJ_REC_FRAME
 #define OBJ_REC_FRAME 6 /* recordings per frame: new objects are spread over a few */
+#endif
+#ifndef OBJ_REC_LOD
+#define OBJ_REC_LOD 4 /* the same for blocks known in another lod */
 #endif
 #ifndef OBJ_STREAK
 #define OBJ_STREAK 3    /* recorded in this many frames running: drawn live for OBJ_REST frames */
@@ -124,7 +128,7 @@ typedef struct ObjBlock {
     /* key: mode bits read before written, segments, register groups */
     uint32_t gm_rd, gm_val, oh_rd, oh_val, ol_rd, ol_val;
     uint16_t seg_rd, fade_step; /* fade_step, one_pass: keyed when load_dep says so */
-    uint8_t load_dep, one_pass;
+    uint8_t load_dep, one_pass, lod; /* lod: vertices merged in cells of 1 << lod units, 0 not */
     uint8_t lights_max, prim_lod_rd, prim_lod;
     uint8_t segs_n, key_n, post_n; /* spans */
     uint8_t incs_n;
@@ -161,6 +165,8 @@ typedef struct {
     ObjBlock *first;
     uint32_t skip_until, rec_frame;
     uint16_t recs, hits, streak;
+    uint16_t lod_r;   /* the farthest vertex coordinate, 0 not known: how near the object comes */
+    uint32_t lod_w1;  /* the matrix of its first triangle, 0 the one at its start */
 } ObjPc;
 
 static uint8_t *sArena, *sHead, *sEnd;
@@ -199,7 +205,9 @@ typedef struct { /* what a block leaves behind, taken after each triangle */
 static struct {
     ObjPc *e;
     const Gfx *pc;
-    uint8_t dep_was;
+    uint8_t dep_was, lod;
+    int lod_mtx; /* matrix of the first triangle + 1 */
+    uint32_t lod_r;
     int d0, fog_was, dead, cpu_lit;
     uint32_t tris0;
     uint32_t degraded;
@@ -952,6 +960,75 @@ static int quad_ok(const JoinVtx *a, const JoinVtx *b, const JoinVtx *o, const J
     return 1;
 }
 
+/* ---- fewer vertices for small far objects ----
+ * A character a few dozen pixels high still has hundreds of triangles, most of them under a pixel: a few of them
+ * fill the GE. When its memory runs short (st->lod_px, gfx_nds.c load_level) vertices of one matrix in the same
+ * cell take the place of the first one there; triangles with two corners in one cell go. Corners move together:
+ * no gaps. */
+#define LOD_SLOTS 512
+static struct {
+    int16_t c[3], p[3];
+    uint8_t mtx, used;
+} sLod[LOD_SLOTS] BIG_BSS;
+static int sLodN;
+
+static void lod_merge(JoinVtx *v) {
+    int sh = R.lod, a = v->x >> sh, b = v->y >> sh, c = v->z >> sh;
+    unsigned h = ((unsigned)a * 2654435761u ^ (unsigned)b * 2246822519u ^ (unsigned)c * 3266489917u ^ v->mtx * 40503u) *
+                 2654435761u >> 23;
+    for (;; h = (h + 1) & (LOD_SLOTS - 1)) {
+        if (!sLod[h].used) {
+            if (sLodN >= LOD_SLOTS * 3 / 4) return;
+            sLodN++;
+            sLod[h].used = 1, sLod[h].mtx = v->mtx, sLod[h].c[0] = (int16_t)a, sLod[h].c[1] = (int16_t)b;
+            sLod[h].c[2] = (int16_t)c, sLod[h].p[0] = v->x, sLod[h].p[1] = v->y, sLod[h].p[2] = v->z;
+            return;
+        }
+        if (sLod[h].mtx == v->mtx && sLod[h].c[0] == a && sLod[h].c[1] == b && sLod[h].c[2] == c) {
+            v->x = sLod[h].p[0], v->y = sLod[h].p[1], v->z = sLod[h].p[2];
+            return;
+        }
+    }
+}
+
+static int same_place(const JoinVtx *a, const JoinVtx *b) {
+    return a->x == b->x && a->y == b->y && a->z == b->z && a->mtx == b->mtx;
+}
+
+static float norm3(int32_t a, int32_t b, int32_t c) {
+    float x = (float)a * (1 / 65536.f), y = (float)b * (1 / 65536.f), z = (float)c * (1 / 65536.f); /* s15.16 */
+    return sqrtf(x * x + y * y + z * z);
+}
+
+/* the units st->lod_px pixels cover at the object's nearest point */
+static float lod_cell(const RspState *st, const ObjPc *e) {
+    static int32_t kp[4];
+    static float kx, kw;
+    const int32_t *p = st->proj, *m = st->model[st->model_top];
+    static Mtx32 own;
+    if (e->lod_w1) {
+        const uint32_t *w = st->resolve(e->lod_w1, st->seg);
+        if (!w) return 0;
+        mtx_n64_read(w, own.m);
+        m = own.m;
+    }
+    if (p[0] != kp[0] || p[4] != kp[1] || p[8] != kp[2] || p[3] != kp[3]) {
+        kp[0] = p[0], kp[1] = p[4], kp[2] = p[8], kp[3] = p[3];
+        kx = norm3(p[0], p[4], p[8]), kw = norm3(p[3], p[7], p[11]);
+    }
+    float s = norm3(m[0], m[1], m[2]);
+    int64_t o = ((int64_t)m[12] * p[3] + (int64_t)m[13] * p[7] + (int64_t)m[14] * p[11]) >> 16;
+    float w = (float)(int32_t)(o + p[15]) * (1 / 65536.f) - 2.f * e->lod_r * s * kw;
+    if (w <= 0 || s <= 0) return 0;
+    return w * st->lod_px / (s * kx * 128.f);
+}
+
+/* does a block of this lod do for cells of up to f units? (some slack: a distance that wavers does not record again) */
+static int lod_fits(int lod, float f) {
+    float c = (float)(1 << lod);
+    return lod ? c <= 1.25f * f && c > 0.3f * f : f < 2;
+}
+
 static int sJmode; /* the primitive type begun, -1 none */
 static void put_begin(int mode) {
     if (mode == 2 || mode != sJmode) cmd1(GX_BEGIN, (uint32_t)mode);
@@ -1112,6 +1189,17 @@ static void rec_triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx 
             w->c = rgb15((uint32_t)v[k]->r | (uint32_t)v[k]->g << 8 | (uint32_t)v[k]->b << 16);
         }
     }
+    if (!R.lod_mtx) R.lod_mtx = o[0].mtx + 1;
+    for (int k = 0; k < 3; k++) {
+        uint32_t x = (uint32_t)abs(o[k].x), y = (uint32_t)abs(o[k].y), z = (uint32_t)abs(o[k].z);
+        if (x > R.lod_r) R.lod_r = x;
+        if (y > R.lod_r) R.lod_r = y;
+        if (z > R.lod_r) R.lod_r = z;
+    }
+    if (R.lod) {
+        for (int k = 0; k < 3; k++) lod_merge(&o[k]);
+        if (same_place(&o[0], &o[1]) || same_place(&o[1], &o[2]) || same_place(&o[2], &o[0])) return;
+    }
     for (int k = 0; k < 3; k++) sJt[sJn][k] = (uint8_t)join_vtx(&o[k]), sJclit += o[k].kind >= 2;
     sJn++;
 }
@@ -1158,7 +1246,7 @@ static void rec_bind(void *ctx, const GeTex *t) {
 }
 
 /* the display list from pc on is recorded */
-static void rec_begin(RspState *st, ObjPc *e, const Gfx *pc, int depth) {
+static void rec_begin(RspState *st, ObjPc *e, const Gfx *pc, int depth, int lod) {
     if ((uint32_t)(sEnd - sHead) < OBJ_MIN_FREE) {
         drop_all();
         e = pc_find(pc);
@@ -1171,6 +1259,8 @@ static void rec_begin(RspState *st, ObjPc *e, const Gfx *pc, int depth) {
     R.lit = 0, R.snap.words_n = 0, R.snap.tluts_n = 0, R.snap.end_pc = 0;
     R.prog_stamp = st->shade_stamp - 1, R.prog_kind = 0;
     R.e = e, R.pc = pc, R.d0 = depth;
+    R.lod = (uint8_t)lod, R.lod_mtx = 0, R.lod_r = 0;
+    if (lod) memset(sLod, 0, sizeof sLod), sLodN = 0;
     R.words = R.w = (uint32_t *)(void *)(((uintptr_t)sHead + sizeof(ObjBlock) + 31) & ~(uintptr_t)31);
     R.w_end = (uint32_t *)(void *)(sEnd - 32u * 1024u);
     R.hdr_n = 4;
@@ -1269,6 +1359,11 @@ static void rec_finish(RspState *st) {
     b->end_pc = R.snap.end_pc;
     b->frames_n = (uint8_t)(R.snap.depth - R.d0);
     for (int i = 0; i < b->frames_n; i++) b->frames[i] = R.snap.frames[i];
+    b->lod = R.lod;
+    if (!e->lod_r) {
+        e->lod_w1 = R.lod_mtx > 1 ? R.mtx[R.lod_mtx - 2].w1 : 0;
+        e->lod_r = (uint16_t)(R.lod_r ? R.lod_r : 1);
+    }
     b->load_dep = dep, b->fade_step = st->fade_step, b->one_pass = st->one_pass;
     b->gm_rd = R.gm_rd, b->gm_val = R.g_gm & R.gm_rd;
     b->oh_rd = R.oh_rd, b->oh_val = R.g_oh & R.oh_rd;
@@ -1526,10 +1621,14 @@ const Gfx *obj_start(RspState *st, const Gfx *pc, const Gfx **stack, int *depth)
     if (e->skip_until && (int32_t)(frame - e->skip_until) < 0) return pc;
     uint32_t tx[2];
     TEXW(st, tx);
+    float cell = st->lod_px && e->lod_r ? lod_cell(st, e) : 0;
     int variants = 0;
-    ObjBlock *b = e->first, **link = &e->first;
+    ObjBlock *b = e->first, **link = &e->first, *old = 0;
     for (; b; link = &b->next, b = b->next, variants++)
-        if (key_eq(st, b, tx)) break;
+        if (key_eq(st, b, tx)) {
+            if (lod_fits(b->lod, cell)) break;
+            if (!old) old = b;
+        }
     if (b) {
         if (replay(st, b, &pc, stack, depth)) {
             if (e->hits < 0xFFFF) e->hits++;
@@ -1543,6 +1642,10 @@ const Gfx *obj_start(RspState *st, const Gfx *pc, const Gfx **stack, int *depth)
         return pc;
     }
     if (sRecFrame != frame) sRecFrame = frame, sRecCount = 0;
+    if (old && sRecCount >= OBJ_REC_LOD) { /* only finer or coarser than now: it does until its turn */
+        (void)replay(st, old, &pc, stack, depth);
+        return pc;
+    }
     if (sRecCount >= OBJ_REC_FRAME) return pc;
     if (frame != e->rec_frame) { /* a color that changes every frame (fades) */
         e->streak = frame - e->rec_frame == 1 ? e->streak + 1 : 0;
@@ -1552,7 +1655,9 @@ const Gfx *obj_start(RspState *st, const Gfx *pc, const Gfx **stack, int *depth)
             return pc;
         }
     }
-    rec_begin(st, e, pc, *depth);
+    int lod = 0;
+    while (lod < 12 && (float)(2 << lod) <= cell) lod++;
+    rec_begin(st, e, pc, *depth, lod);
     return pc;
 }
 

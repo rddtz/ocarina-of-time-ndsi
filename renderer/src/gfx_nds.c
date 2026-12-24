@@ -140,25 +140,28 @@ static void capture_frame(void) {
 
 /* The GE holds 2048 polygons and 6144 vertices; past them the rest of the frame is missing. What the last frame used
  * decides how much detail this one gets: bands of fading triangles 32, 64, 128 alpha levels wide, then none, then one
- * pass for surfaces that mix two textures (NDS_EXTRA=-DTWO_PASS_ALWAYS: never). Two frames in a row over LOAD_HIGH
+ * pass for surfaces that mix two textures (NDS_EXTRA=-DTWO_PASS_ALWAYS: never); all but the first with the vertices of
+ * small far objects merged within two pixels (obj_cache.c). Two frames in a row over LOAD_HIGH
  * take one step; it is taken back after sLoadHold frames with room for what it saved. A step that had to be taken
  * again soon doubles that time, so it does not flicker. */
 #define LOAD_FULL 6144
 #define LOAD_HIGH 5500
 #define LOAD_LOW 4900
 #define LOAD_HOLD 40
-#ifdef TWO_PASS_ALWAYS
-#define LOAD_STEPS 4
-#else
-#define LOAD_STEPS 5
-#endif
+#define LOAD_STEPS 5 /* NDS_EXTRA=-DLOAD_FIXED=n: always step n, for comparisons */
 static uint8_t sLoad, sLoadHigh, sLoadSettle;
 static uint16_t sLoadRoom, sLoadHold, sLoadSince;
 static uint32_t sLoadBefore, sLoadSaved[LOAD_STEPS];
 
 static void load_set(int l) {
+#ifdef LOAD_FIXED
+    l = LOAD_FIXED;
+#endif
     static const uint16_t step[LOAD_STEPS] = {32, 64, 128, 256, 256};
-    sLoad = (uint8_t)l, sRsp.fade_step = step[l], sRsp.one_pass = l == 4;
+    sLoad = (uint8_t)l, sRsp.fade_step = step[l], sRsp.lod_px = l ? 2 : 0;
+#ifndef TWO_PASS_ALWAYS
+    sRsp.one_pass = l == 4;
+#endif
     sLoadHigh = 0, sLoadRoom = 0, sLoadSettle = 3;
 #if defined(GEO_CACHE) && !defined(OBJ_ROOM)
     geo_invalidate_range(0, ~0u); /* geo_cache.c's blocks do not key it */
@@ -192,7 +195,7 @@ static void load_level(void) {
         sLoadRoom = 0;
         if (++sLoadHigh < 2) return;
         int l = use == LOAD_FULL && sLoad < 3 ? 3 : sLoad + 1; /* already over: no bands at once */
-        if (l < 4 && !(dep & RSP_DEP_FADE)) l = 4; /* no bands to widen */
+        if (l < 3 && !(dep & RSP_DEP_FADE)) l = 3; /* no bands to widen */
         if (l >= LOAD_STEPS || (l == 4 && !(dep & RSP_DEP_TWO))) return;
         if (sLoadSince < 3 * sLoadHold && sLoadHold < 1200) sLoadHold *= 2;
         load_set(l);
