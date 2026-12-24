@@ -6,6 +6,7 @@
 #include "rsp_cc.h"
 #include "tex_cache.h"
 #include "rect_bake.h"
+#include "tri_bake.h"
 
 static uint32_t cycle_type(const RspState *st) {
     return st->other_h & (3u << G_MDSFT_CYCLETYPE);
@@ -132,6 +133,23 @@ void rsp_draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip, u
             textured = 0;
         }
     }
+    /* one texel in a combiner that is no product (a lerp of two colors by the texel): baked as for triangles */
+    const GeTex *one = 0;
+    if (textured && cyc != G_CYC_COPY) {
+        int two = cyc == G_CYC_2CYCLE, mask = cc_texel_mask(st->combine, two, st->prim_lod), white = 0;
+        uint8_t keep = st->tex_tile;
+        PROF_BEGIN();
+        st->tex_tile = (uint8_t)(tile & 7);
+        if (mask == 1 || mask == 2) one = tri_bake_rect(st, two, mask, rsp_bake_opaque(st), &white);
+        st->tex_tile = keep;
+        PROF_END(st, PROF_TEX);
+        if (one) {
+            if (mask == 2) tile = (tile + 1) & 7;
+            if (white) r.r = r.g = r.b = 255;
+            if (!st->tex_bound_valid || st->tex_bound != one) st->be->bind_texture(st->be->ctx, one);
+            st->tex_bound = one, st->tex_bound_valid = 1;
+        }
+    }
 
     if (textured) {
         const RdpTile *td = &st->rdp.tile[tile & 7];
@@ -146,7 +164,7 @@ void rsp_draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip, u
         else s[2] += ds_x, s[3] += ds_x, t[1] += dt_y, t[3] += dt_y;
         for (int i = 0; i < 4; i++) r.s[i] = rect_coord(s[i], td->uls), r.t[i] = rect_coord(t[i], td->ult);
     }
-    if (!baked) rsp_bind_tile(st, tile, textured);
+    if (!baked && !one) rsp_bind_tile(st, tile, textured);
     st->tex_dirty = 1; /* triangles bind their own tile again */
     r.z = rsp_next_layer(st);
     st->be->rect(st->be->ctx, &r);

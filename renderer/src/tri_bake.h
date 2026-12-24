@@ -10,6 +10,9 @@
 /* opaque: 1 the render mode ignores texel alpha (baked with alpha 255), 2 it only cuts out (1-bit alpha),
  * 0 it blends */
 const GeTex *tri_bake(RspState *st, int two, int mask, int opaque);
+/* for a rectangle: its vertices have one color, so the texture may hold the combiner's colors as they are; *white: it
+ * does, the vertices must be white (black letters with an orange edge: PRIM black times a texel shows no orange) */
+const GeTex *tri_bake_rect(RspState *st, int two, int mask, int opaque, int *white);
 
 /* debug counters since the last take: texels baked, bakes, skipped (incompatible tiles), skipped (budget) */
 void tri_bake_take(unsigned out[4]);

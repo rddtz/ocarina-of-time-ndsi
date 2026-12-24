@@ -40,6 +40,7 @@ extern GeVtx rsp_fade_v[5];
 extern uint32_t rsp_fade_src[3];
 void rsp_sky_end(RspState *st);
 void rsp_bind_tile(RspState *st, int tile, int want);
+int rsp_bake_opaque(const RspState *st);
 /* rsp_rect.c: G_FILLRECT (tile < 0), G_TEXRECT, G_TEXRECTFLIP */
 void rsp_draw_rect(RspState *st, uint32_t w0, uint32_t w1, int tile, int flip, uint32_t h1, uint32_t h2);
 

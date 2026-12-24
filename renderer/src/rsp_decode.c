@@ -365,6 +365,11 @@ static int two_pass_alpha(RspState *st, int two) {
     return cc_two_pass_alpha(st->combine, two, &in);
 }
 
+/* tri_bake's opaque for the current render mode */
+int rsp_bake_opaque(const RspState *st) {
+    return !texel_alpha_used(st) ? 1 : !blend_uses_alpha(st) ? 2 : 0;
+}
+
 static void flush_tex(RspState *st) {
     if (!st->tex_dirty) return;
     st->tex_dirty = 0;
@@ -405,7 +410,7 @@ static void flush_tex(RspState *st) {
         }
     }
     st->draw_tile = (uint8_t)draw_tile(st, mask);
-    const GeTex *baked = mask && cycle_type(st) != G_CYC_COPY ? tri_bake(st, two, mask, !texel_alpha_used(st) ? 1 : !blend_uses_alpha(st) ? 2 : 0) : 0;
+    const GeTex *baked = mask && cycle_type(st) != G_CYC_COPY ? tri_bake(st, two, mask, rsp_bake_opaque(st)) : 0;
     st->tex_baked = baked != 0;
     if (baked) {
         st->draw_tile = (uint8_t)((mask & 1) ? st->tex_tile & 7 : (st->tex_tile + 1) & 7);

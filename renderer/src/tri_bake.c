@@ -252,6 +252,7 @@ static const GeTex *bake_fail(RspState *st) {
     return 0;
 }
 
+static int sRect; /* tri_bake_rect: 1 asked, 2 the colors are final */
 const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     CcInputs in;
     for (int i = 0; i < 4; i++) in.prim[i] = st->prim[i], in.env[i] = st->env[i], in.shade[i] = 255;
@@ -306,6 +307,7 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
                    (two && (c1 == G_CCMUX_PRIMITIVE_ALPHA || c1 == G_CCMUX_ENV_ALPHA));
     for (int i = 0; i < 4; i++)
         if ((i < 3 && (need & 1)) || (i == 3 && alpha_in)) h = fnv(h, st->prim[i] | st->env[i] << 8);
+    if (sRect && (need & 1)) sRect = 2, h = fnv(h, 1);
     h = fnv(h, st->prim_lod), h = fnv(h, tlut_content(&d0)), h = fnv(h, (uint32_t)opaque);
     if (mask == 3) { /* the second texture and its scroll */
         h = fnv(h, (uint32_t)(uintptr_t)d1.addr), h = fnv(h, tlut_content(&d1));
@@ -338,7 +340,7 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     uint32_t rcp[4];
     for (int c = 0; c < 4; c++) {
         uint32_t dc = (den >> (c * 8)) & 0xFF;
-        rcp[c] = dc ? (255u << 16) / dc + 1 : 0;
+        rcp[c] = sRect == 2 && c < 3 ? 1u << 16 : dc ? (255u << 16) / dc + 1 : 0;
     }
 #ifdef BAKE_GREY
     /* I and IA texels: color depends on the intensity only and alpha on the alpha only, so the combiner runs once
@@ -473,5 +475,13 @@ const GeTex *tri_bake(RspState *st, int two, int mask, int opaque) {
     m->repeat_s = !(d0.cms & G_TX_CLAMP) && d0.masks, m->repeat_t = !(d0.cmt & G_TX_CLAMP) && d0.maskt;
     m->mirror_s = (d0.cms & G_TX_MIRROR) && d0.masks, m->mirror_t = (d0.cmt & G_TX_MIRROR) && d0.maskt;
     sStat[0] += n, sStat[1]++;
+    return t;
+}
+
+const GeTex *tri_bake_rect(RspState *st, int two, int mask, int opaque, int *white) {
+    sRect = 1;
+    const GeTex *t = tri_bake(st, two, mask, opaque);
+    *white = sRect == 2;
+    sRect = 0;
     return t;
 }
