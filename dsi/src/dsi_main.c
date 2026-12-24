@@ -57,7 +57,8 @@ static void say(const char *msg) {
 
 static void halt(const char *msg) {
     say(msg);
-    for (;;) swiWaitForVBlank();
+    while (!pmShouldReset()) swiWaitForVBlank();
+    exit(0); /* the power button */
 }
 
 /* DTCM bytes above the audio DMEM (at the bottom of the stack area, audio_microcode.c) the main stack has never

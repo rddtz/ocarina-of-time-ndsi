@@ -207,7 +207,7 @@ void PortGfx_RunTask(OSTask *task) {
         extern void Port3ds_PumpInput(void);
         extern void Audio_PortEnsureNullChannels(void);
         extern void PortSram_Tick(void);
-        extern void dsi_lid_poll(void);
+        extern void dsi_power_poll(void);
         extern void Port3ds_PumpAudio(void);
         static unsigned sPumpedVbl;
         unsigned due = dsi_vblank_count() - sPumpedVbl;
@@ -231,7 +231,7 @@ void PortGfx_RunTask(OSTask *task) {
         }
         DSI_STAGE(80);
         PortSram_Tick();
-        dsi_lid_poll(); /* a closed lid sleeps here */
+        dsi_power_poll(); /* a closed lid sleeps here, the power button ends the program */
         DSI_STAGE(10); /* back to the game's logic */
 #ifdef DSI_DIAG
         gDsiDiagFrames++;

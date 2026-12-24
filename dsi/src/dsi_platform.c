@@ -286,7 +286,7 @@ static uint32_t prof_clock(void) {
     return ((uint32_t)hi << 16) | lo;
 }
 
-/* ---- lid ----
+/* ---- lid and power button ----
  * The ARM7 sees the lid closed for 20 retraces and orders a sleep; both CPUs, the screens and the sound stop when
  * the ARM9 takes the order in pmMainLoop. It does so here, once per update: never inside a load or a card access. */
 static void on_sleep(void *user, PmEvent event) {
@@ -299,19 +299,28 @@ static void on_sleep(void *user, PmEvent event) {
         sLast = TIMER_DATA(0); /* the game's clock goes on from before the sleep; no retraces were counted in it */
     }
 }
-void dsi_lid_poll(void) {
+/* The power button (a tap; held, the ARM7 switches the console off itself): what the game has saved goes to the card
+ * and the program ends. calico then starts the loader's stub, or resets to the DSi menu when there is none. */
+static void power_exit(void) {
+    extern void dsi_audio_sleep(void), PortSram_FlushNow(void);
+    PortSram_FlushNow();
+    dsi_audio_sleep();
+    exit(0);
+}
+void dsi_power_poll(void) {
     extern int PortSram_Pending(void), gfx_skip_blocked(void);
     extern volatile int ge_nds_vblank_pending;
     static PmEventCookie sCookie;
     if (!sCookie.handler) pmAddEventHandler(&sCookie, on_sleep, NULL); /* once: twice would loop its list */
     int closed = (keypadGetState() & KEY_LID) != 0;
-    if (pmShouldReset()) return; /* the ARM7 has left its loop (power button): it would not wake us */
-    if (closed) {
-        if (PortSram_Pending() || gfx_skip_blocked()) return; /* a save to write, a capture to finish: next update */
-        while (ge_nds_vblank_pending) swiWaitForVBlank();     /* the frame sent, its uploads done */
+    int leave = pmShouldReset();
+    if (closed && !leave && (PortSram_Pending() || gfx_skip_blocked())) return; /* to finish first: next update */
+    if (closed || leave) {
+        while (ge_nds_vblank_pending) swiWaitForVBlank(); /* the frame sent, its uploads done */
     }
+    if (leave) power_exit();
     pmSetSleepAllowed(closed); /* open again: an order still waiting is dropped */
-    pmMainLoop(); /* its answer (the power button wants the program to end) is not used, as before */
+    pmMainLoop();
 }
 
 void dsi_pace_init(void) {

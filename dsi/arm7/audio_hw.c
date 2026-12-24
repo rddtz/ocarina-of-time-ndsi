@@ -100,9 +100,12 @@ static void on_start(void *user, u32 imm) { /* imm: the queue's address / 32 (ca
 
 /* The lid's sleep cuts the mixer's power: the ticks stop with it, and after it the looping notes of the last tick
  * start again, faded in (a one-shot sample that was playing is lost). */
-static void on_sleep(void *user, PmEvent event) {
+static void on_power(void *user, PmEvent event) {
     if (!sShared) return;
-    if (event == PmEvent_OnSleep) tickTaskStop(&sTask);
+    if (event != PmEvent_OnWakeup) tickTaskStop(&sTask);
+    if (event == PmEvent_OnReset) { /* the program ends: nothing may play on in the loader */
+        for (unsigned i = 0; i < AHW_CHANNELS; i++) REG_SOUNDxCNT(i) = 0;
+    }
     if (event != PmEvent_OnWakeup) return;
     for (unsigned i = 0; i < AHW_CHANNELS; i++) {
         const AhwVoice *v = &sShared->tick[(sShared->rd - 1) % AHW_TICKS].v[i];
@@ -115,6 +118,6 @@ static void on_sleep(void *user, PmEvent event) {
 
 void audio_hw_init(void) {
     static PmEventCookie cookie;
-    pmAddEventHandler(&cookie, on_sleep, NULL);
+    pmAddEventHandler(&cookie, on_power, NULL);
     pxiSetHandler(PxiChannel_User0, on_start, NULL);
 }
