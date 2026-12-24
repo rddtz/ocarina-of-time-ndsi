@@ -154,6 +154,11 @@ static struct {
 } sPalQueue[QUEUE_MAX];
 static int sPalQueued;
 
+/* GE_ANTIALIAS=0: hard polygon edges */
+#ifndef GE_ANTIALIAS
+#define GE_ANTIALIAS 1
+#endif
+
 /* A translucent pixel is not drawn over one left by a translucent polygon with the same polygon ID (the DS
  * avoids double blending). The N64 blends layer over layer (text over a translucent window), so each state
  * change takes the next ID. One counter over all 64 IDs made a HUD rect share its ID with whatever translucent
@@ -288,6 +293,9 @@ GE_COLD void ge_nds_init(void) {
     }
     vramSetBankE(VRAM_E_TEX_PALETTE);
     glEnable(GL_TEXTURE_2D | GL_BLEND);
+#if GE_ANTIALIAS
+    glEnable(GL_ANTIALIAS); /* the N64 anti-aliases most surfaces */
+#endif
     GFX_TEX_FORMAT = 0;
     GFX_PAL_FORMAT = 0;
     irqSet(IRQ_VCOUNT, use_irq);
