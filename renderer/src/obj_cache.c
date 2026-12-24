@@ -829,33 +829,240 @@ static void material(int i) {
     R.cur_mat = i, R.last_col_kind = 0;
 }
 
+/* ---- triangles of one state joined ----
+ * The GE's polygon and vertex memory (2048, 6144) hold less than some views need, and separate triangles share
+ * nothing. The triangles recorded under one state are gathered; two that make a flat convex quad with colors and
+ * texture coordinates linear over it become one, the others strips. Done once, at recording. Translucent
+ * triangles keep their order (only neighbours in it are joined). NDS_EXTRA=-DOBJ_NO_JOIN: separate triangles. */
+#define JOIN_MAX 64
+#define JOIN_WORDS 2048 /* more than JOIN_MAX triangles can take */
+#ifdef __arm__
+#define BIG_BSS __attribute__((section(".twl_bss"))) /* the DS part of main RAM is nearly full */
+#else
+#define BIG_BSS
+#endif
+typedef struct {
+    int16_t x, y, z, s, t;
+    uint8_t mtx, kind; /* kind: c is 0 a color, 1 a normal for the GE's lights, 2 + n a normal and alpha for program n */
+    uint32_t c;
+} JoinVtx;
+static JoinVtx sJv[JOIN_MAX * 3] BIG_BSS;
+static uint8_t sJt[JOIN_MAX][3] BIG_BSS;        /* its corners */
+static uint8_t sJvNext[JOIN_MAX * 3] BIG_BSS, sJeNext[JOIN_MAX * 3] BIG_BSS;
+static uint8_t sJvHead[128] BIG_BSS, sJeHead[128] BIG_BSS;
+static uint8_t sJused[JOIN_MAX] BIG_BSS;
+static int sJn, sJvN, sJclit; /* triangles, different corners, corners lit by the CPU */
+unsigned obj_join_stats[4]; /* triangles, quads, strips, triangles in strips */
+
+static int translucent(void) {
+    return R.poly_equal || R.alpha < 31 || R.tex_fmt == GE_TEX_A3I5 || R.tex_fmt == GE_TEX_A5I3;
+}
+
+static int join_vtx(const JoinVtx *v) {
+    typedef uint32_t __attribute__((may_alias)) W;
+    const W *a = (const W *)(const void *)v;
+    unsigned h = (a[0] * 2654435761u ^ a[1] * 40503u ^ a[2] * 2246822519u ^ a[3]) * 2654435761u >> 25;
+    for (int i = sJvHead[h]; i != 0xFF; i = sJvNext[i]) {
+        const W *b = (const W *)(const void *)&sJv[i];
+        if (a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]) return i;
+    }
+    sJv[sJvN] = *v, sJvNext[sJvN] = sJvHead[h], sJvHead[h] = (uint8_t)sJvN;
+    return sJvN++;
+}
+
+static void put_vtx(int ix) {
+    const JoinVtx *v = &sJv[ix];
+    if (v->mtx != R.cur_mtx) {
+        cmd1(GX_MTX_RESTORE, v->mtx + 1u);
+        R.cur_mtx = v->mtx, R.last_col_kind = 0;
+    }
+    if (v->kind >= 2) {
+        uint32_t *q = cmd(GX_COLOR, 1);
+        if (!q) return;
+        *q = 0;
+        ObjLit *l = &R.clit[R.clit_n++]; /* there is room: rec_triangle */
+        l->off = (uint16_t)(q - R.words), l->prog = (uint8_t)(v->kind - 2), l->mtx = v->mtx, l->src = v->c;
+        R.last_col_kind = 0;
+    } else if (R.last_col_kind != v->kind + 1 || R.last_col != v->c) {
+        cmd1(v->kind ? GX_NORMAL : GX_COLOR, v->c), R.last_col_kind = v->kind + 1, R.last_col = v->c;
+    }
+    uint32_t tc = (uint16_t)v->s | (uint32_t)(uint16_t)v->t << 16;
+    if (!R.pos_ok || tc != R.last_tc) cmd1(GX_TEXCOORD, tc), R.last_tc = tc;
+    int dx = v->x - R.px, dy = v->y - R.py, dz = v->z - R.pz;
+    if (R.pos_ok && dx >= -512 && dx < 512 && dy >= -512 && dy < 512 && dz >= -512 && dz < 512) {
+        cmd1(GX_VTX_DIFF, ((uint32_t)dx & 0x3FF) | ((uint32_t)dy & 0x3FF) << 10 | ((uint32_t)dz & 0x3FF) << 20);
+    } else {
+        uint32_t *q = cmd(GX_VTX_16, 2);
+        if (!q) return;
+        q[0] = (uint16_t)v->x | (uint32_t)(uint16_t)v->y << 16, q[1] = (uint16_t)v->z;
+    }
+    R.px = v->x, R.py = v->y, R.pz = v->z, R.pos_ok = 1;
+}
+
+/* the edge a -> b of a triangle not used yet: id 3 * triangle + corner of a; -1 none */
+static int edge_find(int a, int b) {
+    for (int e = sJeHead[(a * 7 + b) & 127]; e != 0xFF; e = sJeNext[e]) {
+        const uint8_t *t = sJt[e / 3];
+        if (!sJused[e / 3] && t[e % 3] == a && t[(e + 1) % 3] == b) return e;
+    }
+    return -1;
+}
+
+/* triangles (a, b, o) and (b, a, d): one quad o, a, d, b? With D = e1 x e2 seen along the plane's main axis, d is
+ * at (U, W) / D in the base e1 = b - a, e2 = o - a: convex when U > 0, W < 0, U + W < D; flat and linear when each
+ * coordinate and attribute at d is what this base gives (one unit, half a texel, one color step of rounding) */
+static int quad_ok(const JoinVtx *a, const JoinVtx *b, const JoinVtx *o, const JoinVtx *d) {
+    if (a->mtx != b->mtx || a->mtx != o->mtx || a->mtx != d->mtx) return 0;
+    if (a->kind != b->kind || a->kind != o->kind || a->kind != d->kind) return 0;
+    const int e1[3] = {b->x - a->x, b->y - a->y, b->z - a->z}, e2[3] = {o->x - a->x, o->y - a->y, o->z - a->z};
+    const int e3[3] = {d->x - a->x, d->y - a->y, d->z - a->z};
+    int64_t best = 0, D = 0;
+    int k = 0;
+#define DET(p, q, i, j) ((int64_t)(p)[i] * (q)[j] - (int64_t)(p)[j] * (q)[i])
+    for (int m = 0; m < 3; m++) {
+        int64_t n = DET(e1, e2, (m + 1) % 3, (m + 2) % 3), l = n < 0 ? -n : n;
+        if (l > best) best = l, D = n, k = m;
+    }
+    if (!best) return 0;
+    int i = (k + 1) % 3, j = (k + 2) % 3;
+    int64_t U = DET(e3, e2, i, j), W = DET(e1, e3, i, j);
+#undef DET
+    if (D < 0) D = -D, U = -U, W = -W;
+    if (U <= 0 || W >= 0 || U + W >= D) return 0;
+#define LINEAR(fa, fb, fo, fd, tol) \
+    do { \
+        int64_t r = D * ((fd) - (fa)) - U * ((fb) - (fa)) - W * ((fo) - (fa)); \
+        if (r > D * (tol) || r < -D * (tol)) return 0; \
+    } while (0)
+    LINEAR(0, e1[k], e2[k], e3[k], 1);
+    LINEAR(a->s, b->s, o->s, d->s, 8);
+    LINEAR(a->t, b->t, o->t, d->t, 8);
+    if (a->c == b->c && a->c == o->c && a->c == d->c) return 1;
+    if (a->kind >= 2 && ((a->c ^ b->c) | (a->c ^ o->c) | (a->c ^ d->c)) >> 24) return 0; /* alpha */
+    int bits = a->kind == 0 ? 5 : a->kind == 1 ? 10 : 8, tol = a->kind == 0 ? 1 : a->kind == 1 ? 8 : 2;
+    for (int f = 0; f < 3; f++) {
+        int sh = 32 - bits * (f + 1), dn = 32 - bits;
+#define F(v) (a->kind ? (int32_t)((v)->c << sh) >> dn : (int32_t)((v)->c << sh >> dn))
+        LINEAR(F(a), F(b), F(o), F(d), tol);
+#undef F
+    }
+#undef LINEAR
+    return 1;
+}
+
+static int sJmode; /* the primitive type begun, -1 none */
+static void put_begin(int mode) {
+    if (mode == 2 || mode != sJmode) cmd1(GX_BEGIN, (uint32_t)mode);
+    sJmode = mode;
+}
+
+/* the quad of triangle i and one it shares an edge with (only j when j >= 0) */
+static int join_quad(int i, int j) {
+    const uint8_t *t = sJt[i];
+    for (int r = 0; r < 3; r++) {
+        int a = t[r], b = t[(r + 1) % 3], o = t[(r + 2) % 3], e = edge_find(b, a);
+        if (e < 0 || e / 3 == i || (j >= 0 && e / 3 != j)) continue;
+        int d = sJt[e / 3][(e + 2) % 3];
+        if (!quad_ok(&sJv[a], &sJv[b], &sJv[o], &sJv[d])) continue;
+        sJused[i] = sJused[e / 3] = 1;
+        put_begin(1);
+        put_vtx(o), put_vtx(a), put_vtx(d), put_vtx(b);
+        obj_join_stats[1]++;
+        return 1;
+    }
+    return 0;
+}
+
+/* the longest strip from triangle i (in order: only through i + 1, i + 2...), in seq; returns its corners */
+static int join_strip(int i, int r, int order, uint8_t *seq, uint8_t *tri) {
+    const uint8_t *t = sJt[i];
+    int n = 3, last = i;
+    seq[0] = t[r], seq[1] = t[(r + 1) % 3], seq[2] = t[(r + 2) % 3], tri[0] = (uint8_t)i;
+    sJused[i] = 1;
+    for (;;) {
+        int x = seq[n - 2], y = seq[n - 1], e = n & 1 ? edge_find(y, x) : edge_find(x, y); /* the winding turns */
+        if (e < 0 || (order && e / 3 != last + 1)) break;
+        last = e / 3, sJused[last] = 1;
+        tri[n - 2] = (uint8_t)last;
+        seq[n++] = sJt[last][(e + 2) % 3];
+    }
+    for (int k = 0; k < n - 2; k++) sJused[tri[k]] = 0;
+    return n;
+}
+
+/* the gathered triangles go to the block */
+static void join_flush(void) {
+    int n = sJn;
+    if (!n) return;
+    sJn = sJvN = sJclit = 0, sJmode = -1;
+    obj_join_stats[0] += (unsigned)n;
+    memset(sJvHead, 0xFF, sizeof sJvHead);
+#ifndef OBJ_NO_JOIN
+    int order = translucent();
+    memset(sJeHead, 0xFF, sizeof sJeHead);
+    memset(sJused, 0, (unsigned)n);
+    for (int e = n * 3 - 1; e >= 0; e--) { /* first triangles first in the lists */
+        const uint8_t *t = sJt[e / 3];
+        unsigned h = (unsigned)(t[e % 3] * 7 + t[(e + 1) % 3]) & 127;
+        sJeNext[e] = sJeHead[h], sJeHead[h] = (uint8_t)e;
+    }
+    if (!order)
+        for (int i = 0; i < n; i++)
+            if (!sJused[i]) join_quad(i, -1);
+    static uint8_t seq[2][JOIN_MAX + 2], tri[2][JOIN_MAX];
+    for (int i = 0; i < n; i++) {
+        if (sJused[i]) continue;
+        if (order && i + 1 < n && join_quad(i, i + 1)) continue;
+        int best = 0, c = 0;
+        for (int r = 0; r < 3; r++) {
+            int m = join_strip(i, r, order, seq[!c], tri[!c]);
+            if (m > best) best = m, c = !c;
+        }
+        for (int k = 0; k < best - 2; k++) sJused[tri[c][k]] = 1;
+        if (best > 3) obj_join_stats[2]++, obj_join_stats[3] += (unsigned)best - 2;
+        put_begin(best > 3 ? 2 : 0);
+        for (int k = 0; k < best; k++) put_vtx(seq[c][k]);
+    }
+#else
+    put_begin(0);
+    for (int i = 0; i < n; i++)
+        for (int k = 0; k < 3; k++) put_vtx(sJt[i][k]);
+#endif
+}
+
 static void rec_triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx *c) {
     (void)ctx;
     RspState *st = sSt;
     const GeVtx *v[3] = {a, b, c};
     if (R.dead) return;
+    if (sJn == JOIN_MAX) join_flush();
+    /* the triangles gathered always have room: when it ends, the block does */
+    if (R.w_end - R.w < JOIN_WORDS || R.clit_n + sJclit + 3 > OBJ_CLIT ||
+        (sJclit && R.w - R.words > 0xFFFF - JOIN_WORDS)) {
+        kill();
+        return;
+    }
+    /* a new state was announced by the setters below, which flushed: sJn is 0 */
     if (R.tex_new) {
         cmd1(GX_TEXIMAGE, R.texparam);
         if (R.texparam) cmd1(GX_PLTT, R.pltt);
     }
-    if (R.attr_new || R.tex_new) {
-        if (R.attr_new) {
-            uint32_t cull = R.cull == GE_CULL_BACK ? 2u : R.cull == GE_CULL_FRONT ? 1u : 3u;
-            uint32_t at = 0xF | cull << 6 | 1u << 12 | 1u << 13 | (uint32_t)(R.poly_equal != 0) << 14 |
-                          (uint32_t)(R.poly_fog != 0) << 15 | (uint32_t)R.alpha << 16 | (R.poly_equal ? 63u << 24 : 0);
-            uint32_t *q = cmd(GX_POLYGON_ATTR, 1);
-            if (!q) return;
-            *q = at;
-            /* only translucent pixels compare polygon IDs */
-            if (!R.poly_equal && (R.alpha < 31 || R.tex_fmt == GE_TEX_A3I5 || R.tex_fmt == GE_TEX_A5I3)) {
-                if (R.ids_n == OBJ_IDS) kill();
-                else R.ids[R.ids_n++] = (uint16_t)(q - R.words);
-            }
+    if (R.attr_new) {
+        uint32_t cull = R.cull == GE_CULL_BACK ? 2u : R.cull == GE_CULL_FRONT ? 1u : 3u;
+        uint32_t at = 0xF | cull << 6 | 1u << 12 | 1u << 13 | (uint32_t)(R.poly_equal != 0) << 14 |
+                      (uint32_t)(R.poly_fog != 0) << 15 | (uint32_t)R.alpha << 16 | (R.poly_equal ? 63u << 24 : 0);
+        uint32_t *q = cmd(GX_POLYGON_ATTR, 1);
+        if (!q) return;
+        *q = at;
+        /* only translucent pixels compare polygon IDs */
+        if (!R.poly_equal && translucent()) {
+            if (R.ids_n == OBJ_IDS) kill();
+            else R.ids[R.ids_n++] = (uint16_t)(q - R.words);
         }
-        cmd1(GX_BEGIN, 0);
-        R.attr_new = R.tex_new = 0;
     }
+    R.attr_new = R.tex_new = 0;
     const uint8_t *base = (const uint8_t *)&st->vtx[0].shaded;
+    JoinVtx o[3];
     for (int k = 0; k < 3; k++) {
         uintptr_t d = (uintptr_t)v[k] - (uintptr_t)base;
         int i = d < sizeof st->vtx && d % sizeof(RspVtx) == 0 ? (int)(d / sizeof(RspVtx)) : R.prev[k];
@@ -866,9 +1073,9 @@ static void rec_triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx 
         if (v[k] >= rsp_fade_v && v[k] < rsp_fade_v + 5) { /* a vertex made by rsp_fade_tri, its color final */
             cut = R.v[rsp_fade_src[0]];
             for (int j = 0; j < 3; j++) { /* one matrix, positions as loaded (not rebased) */
-                const RecVtx *o = &R.v[rsp_fade_src[j]];
+                const RecVtx *q = &R.v[rsp_fade_src[j]];
                 const GeVtx *g = &st->vtx[rsp_fade_src[j]].shaded;
-                if (o->lit || o->mtx != cut.mtx || o->x != g->x || o->y != g->y || o->z != g->z) {
+                if (q->lit || q->mtx != cut.mtx || q->x != g->x || q->y != g->y || q->z != g->z) {
                     kill();
                     return;
                 }
@@ -877,50 +1084,34 @@ static void rec_triangle(void *ctx, const GeVtx *a, const GeVtx *b, const GeVtx 
             rv = &cut;
         }
 #endif
-        if (rv->mtx != R.cur_mtx) {
-            cmd1(GX_MTX_RESTORE, rv->mtx + 1u);
-            R.cur_mtx = rv->mtx, R.last_col_kind = 0;
-        }
+        JoinVtx *w = &o[k];
+        w->x = rv->x, w->y = rv->y, w->z = rv->z, w->s = v[k]->s, w->t = v[k]->t, w->mtx = rv->mtx;
         if (rv->lit) {
             uint32_t al = st->vtx[i].v.a;
-            use_prog(st, al);
-            if (R.dead) return;
+            if (R.prog_stamp != st->prog_stamp) {
+                join_flush(); /* one material per batch: it goes out before its triangles */
+                use_prog(st, al);
+                if (R.dead) return;
+            }
             if (R.prog_kind) {
+                if (R.cur_mat != R.prog_mat) join_flush();
                 R.lit = 1;
                 material(R.prog_mat);
-                uint32_t n = 0;
-                for (int j = 0; j < 3; j++) n |= ((uint32_t)(rv->n[j] * 4) & 0x3FF) << (10 * j);
-                if (R.last_col_kind != 2 || R.last_col != n) cmd1(GX_NORMAL, n), R.last_col_kind = 2, R.last_col = n;
+                if (R.dead) return;
+                w->kind = 1, w->c = 0;
+                for (int j = 0; j < 3; j++) w->c |= ((uint32_t)(rv->n[j] * 4) & 0x3FF) << (10 * j);
             } else {
-                uint32_t src = (uint32_t)(uint8_t)rv->n[0] | (uint32_t)(uint8_t)rv->n[1] << 8 |
-                               (uint32_t)(uint8_t)rv->n[2] << 16 | al << 24;
-                uint32_t *q = cmd(GX_COLOR, 1);
-                if (!q) return;
-                *q = 0;
-                if (R.clit_n == OBJ_CLIT || q - R.words > 0xFFFF) {
-                    kill();
-                    return;
-                }
-                ObjLit *l = &R.clit[R.clit_n++];
-                l->off = (uint16_t)(q - R.words), l->prog = (uint8_t)R.prog_ix, l->mtx = rv->mtx, l->src = src;
-                R.last_col_kind = 0;
+                w->kind = (uint8_t)(2 + R.prog_ix);
+                w->c = (uint32_t)(uint8_t)rv->n[0] | (uint32_t)(uint8_t)rv->n[1] << 8 |
+                       (uint32_t)(uint8_t)rv->n[2] << 16 | al << 24;
             }
         } else {
-            uint32_t col = rgb15((uint32_t)v[k]->r | (uint32_t)v[k]->g << 8 | (uint32_t)v[k]->b << 16);
-            if (R.last_col_kind != 1 || R.last_col != col) cmd1(GX_COLOR, col), R.last_col_kind = 1, R.last_col = col;
+            w->kind = 0;
+            w->c = rgb15((uint32_t)v[k]->r | (uint32_t)v[k]->g << 8 | (uint32_t)v[k]->b << 16);
         }
-        uint32_t tc = (uint16_t)v[k]->s | (uint32_t)(uint16_t)v[k]->t << 16;
-        if (!R.pos_ok || tc != R.last_tc) cmd1(GX_TEXCOORD, tc), R.last_tc = tc;
-        int dx = rv->x - R.px, dy = rv->y - R.py, dz = rv->z - R.pz;
-        if (R.pos_ok && dx >= -512 && dx < 512 && dy >= -512 && dy < 512 && dz >= -512 && dz < 512) {
-            cmd1(GX_VTX_DIFF, ((uint32_t)dx & 0x3FF) | ((uint32_t)dy & 0x3FF) << 10 | ((uint32_t)dz & 0x3FF) << 20);
-        } else {
-            uint32_t *q = cmd(GX_VTX_16, 2);
-            if (!q) return;
-            q[0] = (uint16_t)rv->x | (uint32_t)(uint16_t)rv->y << 16, q[1] = (uint16_t)rv->z;
-        }
-        R.px = rv->x, R.py = rv->y, R.pz = rv->z, R.pos_ok = 1;
     }
+    for (int k = 0; k < 3; k++) sJt[sJn][k] = (uint8_t)join_vtx(&o[k]), sJclit += o[k].kind >= 2;
+    sJn++;
 }
 
 static void rec_modelview(void *ctx, const int32_t m[16]) {
@@ -928,19 +1119,25 @@ static void rec_modelview(void *ctx, const int32_t m[16]) {
 }
 static void rec_set_poly(void *ctx, int cull, int alpha) {
     (void)ctx;
+    if (!R.attr_new && cull == R.cull && alpha == R.alpha && !translucent()) return;
+    join_flush();
     R.cull = cull, R.alpha = alpha, R.attr_new = 1;
 }
 static void rec_poly_equal(void *ctx, int on) {
     (void)ctx;
-    R.poly_equal = on;
+    if (on == R.poly_equal) return;
+    join_flush();
+    R.poly_equal = on, R.attr_new = 1;
 }
 static void rec_poly_fog(void *ctx, int on) {
     (void)ctx;
-    R.poly_fog = on;
+    if (on == R.poly_fog) return;
+    join_flush();
+    R.poly_fog = on, R.attr_new = 1;
 }
 static void rec_bind(void *ctx, const GeTex *t) {
     (void)ctx;
-    uint32_t f = 0;
+    uint32_t f = 0, pltt = R.pltt;
     if (t) {
         /* as ge_nds.c bind_texture */
         f = (t->vram_off >> 3) | (uint32_t)t->log_w << 20 | (uint32_t)t->log_h << 23 | (uint32_t)t->format << 26 | 1u << 30;
@@ -949,11 +1146,13 @@ static void rec_bind(void *ctx, const GeTex *t) {
         if (t->mirror_s) f |= 1u << 18;
         if (t->mirror_t) f |= 1u << 19;
         if (t->color0_transparent) f |= 1u << 29;
-        R.pltt = t->pal_off >> 4;
+        pltt = t->pal_off >> 4;
     }
     uint32_t fmt = t ? t->format : 0;
+    if (!R.tex_new && f == R.texparam && pltt == R.pltt) return;
+    join_flush();
     if (fmt != R.tex_fmt) R.attr_new = 1; /* the polygon ID follows translucency */
-    R.tex_fmt = fmt, R.texparam = f, R.tex_new = 1;
+    R.tex_fmt = fmt, R.texparam = f, R.pltt = pltt, R.tex_new = 1;
 }
 
 /* the display list from pc on is recorded */
@@ -965,6 +1164,8 @@ static void rec_begin(RspState *st, ObjPc *e, const Gfx *pc, int depth) {
     if (st->be != sReal) ge_nds_dma_wait(), st->be = sReal;
     memset(&R, 0, offsetof(__typeof__(R), v));
     R.mtx_n = R.mtx_cur = R.mats_n = R.ids_n = R.progs_n = R.clit_n = R.vloads_n = R.tluts_n = 0;
+    sJn = sJvN = sJclit = 0;
+    memset(sJvHead, 0xFF, sizeof sJvHead);
     R.lit = 0, R.snap.words_n = 0, R.snap.tluts_n = 0, R.snap.end_pc = 0;
     R.prog_stamp = st->shade_stamp - 1, R.prog_kind = 0;
     R.e = e, R.pc = pc, R.d0 = depth;
@@ -1013,7 +1214,8 @@ static uint16_t *put_spans(uint16_t *o, uint32_t groups, const uint8_t *regs, ui
 
 /* the recording ends: its triangles are sent; kept when nothing was wrong */
 static void rec_finish(RspState *st) {
-    uint32_t n = R.snap.words_n;
+    join_flush(); /* also when dead: they were drawn before the trouble */
+    uint32_t n = R.snap.end_pc ? (uint32_t)(R.w - R.words) : 0;
     int fog = st->fog_sent, triangles = R.snap.end_pc != 0;
     st->geo_rec = 0;
     st->tcache->log = 0;
