@@ -123,7 +123,8 @@ typedef struct ObjBlock {
     uint32_t words_n, tris;
     /* key: mode bits read before written, segments, register groups */
     uint32_t gm_rd, gm_val, oh_rd, oh_val, ol_rd, ol_val;
-    uint16_t seg_rd;
+    uint16_t seg_rd, fade_step; /* fade_step, one_pass: keyed when load_dep says so */
+    uint8_t load_dep, one_pass;
     uint8_t lights_max, prim_lod_rd, prim_lod;
     uint8_t segs_n, key_n, post_n; /* spans */
     uint8_t incs_n;
@@ -198,6 +199,7 @@ typedef struct { /* what a block leaves behind, taken after each triangle */
 static struct {
     ObjPc *e;
     const Gfx *pc;
+    uint8_t dep_was;
     int d0, fog_was, dead, cpu_lit;
     uint32_t tris0;
     uint32_t degraded;
@@ -1185,6 +1187,7 @@ static void rec_begin(RspState *st, ObjPc *e, const Gfx *pc, int depth) {
     memcpy(R.mv[0].m, st->model[st->model_top], sizeof R.mv[0].m);
     R.lo = (uintptr_t)pc, R.hi = R.lo + 8;
     R.degraded = st->tcache->degraded;
+    R.dep_was = st->load_dep, st->load_dep = 0;
     R.fog_was = st->fog_sent, st->fog_sent = 0;
     st->tcache->log = R.tex, st->tcache->log_n = 0, st->tcache->log_max = OBJ_TEX;
     /* everything the block needs is sent again */
@@ -1217,6 +1220,8 @@ static void rec_finish(RspState *st) {
     join_flush(); /* also when dead: they were drawn before the trouble */
     uint32_t n = R.snap.end_pc ? (uint32_t)(R.w - R.words) : 0;
     int fog = st->fog_sent, triangles = R.snap.end_pc != 0;
+    uint8_t dep = st->load_dep;
+    st->load_dep |= R.dep_was;
     st->geo_rec = 0;
     st->tcache->log = 0;
     st->be = sReal;
@@ -1264,6 +1269,7 @@ static void rec_finish(RspState *st) {
     b->end_pc = R.snap.end_pc;
     b->frames_n = (uint8_t)(R.snap.depth - R.d0);
     for (int i = 0; i < b->frames_n; i++) b->frames[i] = R.snap.frames[i];
+    b->load_dep = dep, b->fade_step = st->fade_step, b->one_pass = st->one_pass;
     b->gm_rd = R.gm_rd, b->gm_val = R.g_gm & R.gm_rd;
     b->oh_rd = R.oh_rd, b->oh_val = R.g_oh & R.oh_rd;
     b->ol_rd = R.ol_rd, b->ol_val = R.g_ol & R.ol_rd;
@@ -1379,6 +1385,9 @@ static int span_eq(const uint8_t *st, const uint16_t *k, int n) {
 }
 
 static int key_eq(const RspState *st, const ObjBlock *b, const uint32_t tx[2]) {
+    if (b->load_dep && (((b->load_dep & RSP_DEP_FADE) && b->fade_step != st->fade_step) ||
+                        ((b->load_dep & RSP_DEP_TWO) && b->one_pass != st->one_pass)))
+        return 0;
     if ((st->geometry_mode & b->gm_rd) != b->gm_val || (st->other_h & b->oh_rd) != b->oh_val ||
         (st->other_l & b->ol_rd) != b->ol_val)
         return 0;
@@ -1501,6 +1510,7 @@ static int replay(RspState *st, ObjBlock *b, const Gfx **pc, const Gfx **stack, 
         stack[*depth + i] = b->frames[i];
         st->geo_static |= 1u << (*depth + 1 + i);
     }
+    st->load_dep |= b->load_dep;
     *depth += b->frames_n;
     *pc = b->end_pc;
     obj_stats[0]++, obj_stats[1] += b->tris;

@@ -276,6 +276,7 @@ static void map_lcd_banks(void) {
     }
 }
 
+static void use_irq(void);
 GE_COLD void ge_nds_init(void) {
     map_texture_banks();
     /* A5I3 palette: 8 grays at palette offset 0 */
@@ -289,6 +290,9 @@ GE_COLD void ge_nds_init(void) {
     glEnable(GL_TEXTURE_2D | GL_BLEND);
     GFX_TEX_FORMAT = 0;
     GFX_PAL_FORMAT = 0;
+    irqSet(IRQ_VCOUNT, use_irq);
+    lcdSetVCountCompare(true, 191);
+    irqEnable(IRQ_VCOUNT);
 }
 
 /* Texture data copied in one VBlank: the copy maps the texture banks to the CPU, and the 3D engine starts on the
@@ -352,6 +356,25 @@ GE_COLD static void begin_frame(void *ctx) {
 /* per-frame GE usage: peak polygon and vertex RAM entries, frames over the 2048/6144 limit */
 static unsigned sPolyPeak, sVtxPeak, sOverflows, sSyncLinePeak;
 int ge_nds_ram_full;
+
+/* A frame's final use: at the end of end_frame the GE is behind the CPU, and the swap at VBlank clears the counters.
+ * Read in the last visible line; the last reading before a swap is the whole frame's. */
+static volatile uint16_t sLineUse[2];
+static uint16_t sUsed[2];
+static void use_irq(void) {
+    sLineUse[0] = GFX_POLYGON_RAM_USAGE, sLineUse[1] = GFX_VERTEX_RAM_USAGE;
+}
+
+void ge_nds_ram_used(unsigned out[2]) {
+    out[0] = sUsed[0], out[1] = sUsed[1];
+}
+
+/* the frame was swapped in at this VBlank */
+static void use_latch(void) {
+    sUsed[0] = sLineUse[0], sUsed[1] = sLineUse[1];
+    if (sUsed[0] > sPolyPeak) sPolyPeak = sUsed[0];
+    if (sUsed[1] > sVtxPeak) sVtxPeak = sUsed[1];
+}
 
 void ge_nds_ram_take(unsigned out[3]) {
     out[0] = sPolyPeak, out[1] = sVtxPeak, out[2] = sOverflows;
@@ -437,6 +460,7 @@ int ge_nds_vblank_work(void) {
         sync_line_note();
         return 0;
     }
+    use_latch();
     fog_apply();
     ge_nds_tex_sync();
     if (sCapture == 1) {

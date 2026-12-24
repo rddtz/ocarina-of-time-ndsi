@@ -99,7 +99,9 @@ typedef struct {
     uint8_t tex_missing;         /* the texture the triangles need failed to load this frame: skip them */
     uint8_t tex_baked;           /* the bound texture is a tri_bake result (depends on prim/env) */
     uint8_t tp_on, tp_alpha;     /* two texels mixed by a factor: 1 two passes (pass 2 alpha), 2 / 3 one texel */
-    uint8_t one_pass;            /* the scene has too many polygons for the GE: tp_on 2 or 3 instead of 1 (gfx_nds.c) */
+    /* less detail when the GE's memory fills up (gfx_nds.c load_level) */
+    uint8_t one_pass;            /* tp_on 2 or 3 instead of 1 */
+    uint16_t fade_step;          /* alpha levels per band of a fading triangle (rsp_fade_tri) */
     const GeTex *tp_tex0, *tp_tex1;
     uint32_t shade_stamp;        /* bumped by any state change that affects shaded vertices */
     CcProg prog;                 /* combiner compiled for the current state */
@@ -144,6 +146,9 @@ typedef struct {
     uint32_t geo_static;         /* bit d: the display list at depth d is in static memory */
     /* object cache (obj_cache.c) */
     uint8_t obj_on;
+    uint8_t load_dep;            /* RSP_DEP_*: what was drawn depends on these */
+#define RSP_DEP_FADE 1 /* fade_step */
+#define RSP_DEP_TWO 2  /* one_pass */
     uint32_t vtx_lost[2];        /* vertex slots a replayed block loaded: not in vtx[] (obj_lost) */
 } RspState;
 

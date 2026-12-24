@@ -392,7 +392,7 @@ static void flush_tex(RspState *st) {
 #endif
         }
         if (k == 31) st->tp_on = 2;                /* all TEXEL1 */
-        else if (k > 0) st->tp_on = !st->one_pass ? 1 : k >= 16 ? 2 : 3, st->tp_alpha = (uint8_t)k;
+        else if (k > 0) st->tp_on = !st->one_pass ? 1 : k >= 16 ? 2 : 3, st->tp_alpha = (uint8_t)k, st->load_dep |= RSP_DEP_TWO;
         else if (k == 0) st->tp_on = 3;            /* all TEXEL0 */
         if (st->tp_on) st->shade_stamp++;          /* texture coordinates follow the pass-1 tile */
         if (st->tp_on > 1) rsp_tp_stats[1]++;
@@ -685,8 +685,8 @@ static void draw_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c) {
     const GeVtx *vb = shaded(st, b), *vc = shaded(st, c);
     int alpha31 = blend_uses_alpha(st) ? va->a >> 3 : 31;
 #ifdef FADE_BANDS
-    /* one_pass: the scene is over the GE's polygons already, whole triangles as without FADE_BANDS */
-    if (!st->one_pass && blend_uses_alpha(st) && ALPHA_FADE(va, vb, vc) && !(st->geometry_mode & G_FOG)) {
+    if (blend_uses_alpha(st) && ALPHA_FADE(va, vb, vc) && !(st->geometry_mode & G_FOG)) {
+        st->load_dep |= RSP_DEP_FADE;
         flush_model(st);
         flush_depth(st);
         rsp_fade_tri(st, a, b, c, cull_mode(st->geometry_mode));

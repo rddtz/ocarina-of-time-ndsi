@@ -29,6 +29,7 @@ void rsp_init(RspState *st, const GeBackend *be, RspResolve resolve) {
     st->poly_sent = -1;
     st->tex_dirty = 1;
     st->shade_stamp = 1;
+    st->fade_step = 32;
 }
 
 /* Depth for polygons drawn without the z-buffer (the N64 paints them in order). The DS can only order by depth,
@@ -90,9 +91,8 @@ void rsp_sky_end(RspState *st) {
 
 #ifdef FADE_BANDS
 /* The DS has one alpha per polygon, the N64 one per vertex (foam and water edges, light beams, barriers). The
- * triangle is cut where the alpha crosses multiples of FADE_STEP, each piece drawn with the alpha of its middle.
- * The cuts depend on the edge only, so neighbours meet at the same points. */
-#define FADE_STEP 32
+ * triangle is cut where the alpha crosses multiples of st->fade_step, each piece drawn with the alpha of its middle.
+ * The cuts depend on the edge only, so neighbours meet at the same points. st->fade_step 256: no cut, one alpha. */
 GeVtx rsp_fade_v[5];
 uint32_t rsp_fade_src[3];
 
@@ -126,7 +126,7 @@ void rsp_fade_tri(RspState *st, uint32_t a, uint32_t b, uint32_t c, int cull) {
     rsp_fade_src[0] = a, rsp_fade_src[1] = b, rsp_fade_src[2] = c;
     if (st->be->set_poly_fog) st->be->set_poly_fog(st->be->ctx, 0);
     for (int t0 = lo->a; t0 < hi->a;) {
-        int t1 = (t0 / FADE_STEP + 1) * FADE_STEP, n = 0, al;
+        int t1 = (t0 / st->fade_step + 1) * st->fade_step, n = 0, al;
         GeVtx *v = rsp_fade_v;
         if (t1 > hi->a) t1 = hi->a;
         al = (t0 + t1) >> 4;

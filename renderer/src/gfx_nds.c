@@ -49,6 +49,7 @@ static void vblank_worker_start(void) {
     ge_nds_vblank_worker = 1;
 }
 
+static void load_reset(void);
 void gfx_init(void) {
     tex_swap64 = 1; /* game assets: C u64 arrays in ARM byte order */
     ge_nds_init();
@@ -60,6 +61,7 @@ void gfx_init(void) {
     geo_init(&sRsp);
     geo_backends_init();
 #endif
+    load_reset();
     vblank_worker_start();
 }
 
@@ -136,23 +138,81 @@ static void capture_frame(void) {
     sRsp.cap_rects = 0;
 }
 
-/* A frame had more polygons than the GE holds: surfaces that mix two textures are drawn once instead of twice until
- * another scene is loaded (NDS_EXTRA=-DTWO_PASS_ALWAYS: never). The blocks made the other way are dropped. */
-static void one_pass_set(int on) {
-    ge_nds_ram_full = 0;
-    if (sRsp.one_pass == on) return;
-    sRsp.one_pass = (uint8_t)on;
-#ifdef GEO_CACHE
-    geo_invalidate_range(0, ~0u);
+/* The GE holds 2048 polygons and 6144 vertices; past them the rest of the frame is missing. What the last frame used
+ * decides how much detail this one gets: bands of fading triangles 32, 64, 128 alpha levels wide, then none, then one
+ * pass for surfaces that mix two textures (NDS_EXTRA=-DTWO_PASS_ALWAYS: never). Two frames in a row over LOAD_HIGH
+ * take one step; it is taken back after sLoadHold frames with room for what it saved. A step that had to be taken
+ * again soon doubles that time, so it does not flicker. */
+#define LOAD_FULL 6144
+#define LOAD_HIGH 5500
+#define LOAD_LOW 4900
+#define LOAD_HOLD 40
+#ifdef TWO_PASS_ALWAYS
+#define LOAD_STEPS 4
+#else
+#define LOAD_STEPS 5
 #endif
+static uint8_t sLoad, sLoadHigh, sLoadSettle;
+static uint16_t sLoadRoom, sLoadHold, sLoadSince;
+static uint32_t sLoadBefore, sLoadSaved[LOAD_STEPS];
+
+static void load_set(int l) {
+    static const uint16_t step[LOAD_STEPS] = {32, 64, 128, 256, 256};
+    sLoad = (uint8_t)l, sRsp.fade_step = step[l], sRsp.one_pass = l == 4;
+    sLoadHigh = 0, sLoadRoom = 0, sLoadSettle = 3;
+#if defined(GEO_CACHE) && !defined(OBJ_ROOM)
+    geo_invalidate_range(0, ~0u); /* geo_cache.c's blocks do not key it */
+#endif
+}
+
+static void load_reset(void) { /* a new scene */
+    load_set(0);
+    sLoadHold = LOAD_HOLD, sLoadSince = 0xFFFF, sLoadBefore = 0;
+}
+
+static void load_level(void) {
+    unsigned u[2];
+    ge_nds_ram_used(u);
+    uint32_t use = u[0] * 3 > u[1] ? u[0] * 3 : u[1];
+    int dep = sRsp.load_dep;
+    sRsp.load_dep = 0;
+    if (ge_nds_ram_full) use = LOAD_FULL, ge_nds_ram_full = 0;
+    if (sLoadSince < 0xFFFF) sLoadSince++;
+    if (sLoadSettle) { /* blocks are recorded again */
+        if (--sLoadSettle == 0 && sLoadBefore) {
+            uint32_t e = sLoadBefore > use + 200 ? sLoadBefore - use : 200;
+            sLoadSaved[sLoad] = e;
+            /* from the finest bands straight to none: each doubling of the width halves what the cuts add */
+            if (sLoad == 3) sLoadSaved[3] = e / 4, sLoadSaved[2] = e / 2, sLoadSaved[1] = e;
+            sLoadBefore = 0;
+        }
+        return;
+    }
+    if (use > LOAD_HIGH) {
+        sLoadRoom = 0;
+        if (++sLoadHigh < 2) return;
+        int l = use == LOAD_FULL && sLoad < 3 ? 3 : sLoad + 1; /* already over: no bands at once */
+        if (l < 4 && !(dep & RSP_DEP_FADE)) l = 4; /* no bands to widen */
+        if (l >= LOAD_STEPS || (l == 4 && !(dep & RSP_DEP_TWO))) return;
+        if (sLoadSince < 3 * sLoadHold && sLoadHold < 1200) sLoadHold *= 2;
+        load_set(l);
+        sLoadBefore = use;
+        return;
+    }
+    sLoadHigh = 0;
+    if (!sLoad) return;
+    if (use + sLoadSaved[sLoad] > LOAD_LOW) {
+        sLoadRoom = 0;
+    } else if (++sLoadRoom >= sLoadHold) {
+        load_set(sLoad - 1);
+        sLoadSince = 0;
+    }
 }
 
 void gfx_start_frame(void) {
     while (ge_nds_vblank_pending) swiWaitForVBlank(); /* the last frame's VBlank work comes first */
     capture_frame();
-#ifndef TWO_PASS_ALWAYS
-    if (ge_nds_ram_full) one_pass_set(1);
-#endif
+    load_level();
     /* cache entries may have been reused since the last frame */
     sRsp.tex_bound_valid = 0;
     sRsp.tex_dirty = 1;
@@ -219,7 +279,7 @@ void gfx_counts_take(unsigned out[3]) {
 
 /* the game rewrote memory that may hold textures (DMA into reused buffers: font glyphs, labels) */
 void gfx_nds_invalidate_range(const void *start, uint32_t size) {
-    if (sRsp.one_pass && sRsp.seg[2] - (uintptr_t)start < size) one_pass_set(0); /* a new scene file */
+    if (sRsp.seg[2] - (uintptr_t)start < size) load_reset(); /* a new scene file */
     tex_cache_invalidate_range(&sTex, start, size);
     rdp_tlut_invalidate_range(start, size);
 #ifdef GEO_CACHE
